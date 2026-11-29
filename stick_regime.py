@@ -67,13 +67,18 @@ class StickMetrics:
     tag: str = "OTHER"
     unlocked: bool = False
 
-    def summary(self) -> str:
-        """Compact UI line: tag + measured values."""
+    def values(self) -> str:
+        """Measured fields only (no tag/lock) for the Stick UI row."""
         side = "↓" if self.net_s < -1e-9 else "↑" if self.net_s > 1e-9 else "·"
+        if self.bars < 8:
+            return f"(warming {self.bars}/8 bars)"
+        return (f"{side}net={self.net_s:+.2f}% eff={self.eff:.3f} "
+                f"gb={self.giveback:.2f} stick={self.stick:.2f} whip={self.whip_h:.2f}/h")
+
+    def summary(self) -> str:
+        """Compact one-liner: tag + lock + measured values."""
         lock = "UNLOCK" if self.unlocked else "LOCK"
-        return (f"{self.tag} {lock} {side}net={self.net_s:+.2f}% "
-                f"eff={self.eff:.3f} gb={self.giveback:.2f} "
-                f"stick={self.stick:.2f} whip={self.whip_h:.2f}/h")
+        return f"{self.tag} {lock} {self.values()}"
 
 
 def day_bars_metrics(bars: list[dict], up_to_ts: int | None = None) -> StickMetrics | None:

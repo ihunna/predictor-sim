@@ -469,6 +469,37 @@ class Dashboard:
                         )
             parts.append(struct_line)
 
+            # UTC-day stick vs chop detector (own body line — panel title truncates).
+            stick_line = Text()
+            stick_line.append("Stick ", style="dim")
+            stick = getattr(sim, "stick_regime", None)
+            last = getattr(stick, "last", None) if stick is not None else None
+            stick_tag = (state.stick_tag or (last.tag if last else "") or "").strip()
+            unlocked = bool(state.stick_unlocked) if state.stick_tag else bool(
+                getattr(stick, "unlocked", False) if stick is not None else False)
+            values = ""
+            if last is not None and hasattr(last, "values"):
+                values = last.values()
+            elif state.stick_summary:
+                values = state.stick_summary
+            if stick_tag:
+                tag_style = (
+                    "bold green" if stick_tag == "HARD_STICK"
+                    else "bold cyan" if stick_tag == "SOFT_STICK"
+                    else "bold red" if stick_tag == "RETURN_CHOP"
+                    else "bold yellow"
+                )
+                stick_line.append(stick_tag, style=tag_style)
+                stick_line.append("  ", style="dim")
+                stick_line.append("UNLOCK" if unlocked else "LOCK",
+                                  style="bold green" if unlocked else "bold red")
+                if values:
+                    stick_line.append("  ", style="dim")
+                    stick_line.append(values, style="bold")
+            else:
+                stick_line.append("--", style="dim")
+            parts.append(stick_line)
+
             parts.append(Text(""))
             price_line = Text()
             price_line.append("PTB ", style="dim")
@@ -658,14 +689,6 @@ class Dashboard:
                         bit += " vel —"
                 elif vel_max > 0:
                     bit += " vel —"
-            stick_bit = state.stick_summary if state.stick_summary else ""
-            if not stick_bit:
-                stick = getattr(sim, "stick_regime", None)
-                last = getattr(stick, "last", None) if stick is not None else None
-                if last is not None and getattr(last, "summary", None):
-                    stick_bit = last.summary()
-            if stick_bit:
-                bit += f" · {stick_bit}"
             return bit
 
         if sim.strategy == "leader":
