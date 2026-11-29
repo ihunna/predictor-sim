@@ -503,8 +503,8 @@ class Dashboard:
                     stick_line.append(f"{side}net={last.net_s:+.2f}%", style=net_style)
                     if last.bars >= 8:
                         stick_line.append(
-                            f"  eff={last.eff:.3f} gb={last.giveback:.2f} "
-                            f"stick={last.stick:.2f} whip={last.whip_h:.2f}/h",
+                            f"  eff={100 * last.eff:.1f}% gb={100 * last.giveback:.0f}% "
+                            f"stick={100 * last.stick:.0f}% whip={last.whip_h:.2f}/h",
                             style="bold",
                         )
                     else:

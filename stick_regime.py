@@ -72,8 +72,9 @@ class StickMetrics:
         side = "↓" if self.net_s < -1e-9 else "↑" if self.net_s > 1e-9 else "·"
         if self.bars < 8:
             return f"(warming {self.bars}/8 bars)"
-        return (f"{side}net={self.net_s:+.2f}% eff={self.eff:.3f} "
-                f"gb={self.giveback:.2f} stick={self.stick:.2f} whip={self.whip_h:.2f}/h")
+        return (f"{side}net={self.net_s:+.2f}% eff={100 * self.eff:.1f}% "
+                f"gb={100 * self.giveback:.0f}% stick={100 * self.stick:.0f}% "
+                f"whip={self.whip_h:.2f}/h")
 
     def summary(self) -> str:
         """Compact one-liner: tag + lock + measured values."""
