@@ -469,6 +469,7 @@ class Dashboard:
                         )
             parts.append(struct_line)
 
+            parts.append(Text(""))
             # UTC-day stick vs chop detector (own body line — panel title truncates).
             stick_line = Text()
             stick_line.append("Stick ", style="dim")
@@ -493,7 +494,22 @@ class Dashboard:
                 stick_line.append("  ", style="dim")
                 stick_line.append("UNLOCK" if unlocked else "LOCK",
                                   style="bold green" if unlocked else "bold red")
-                if values:
+                # Color only signed net (↑ green / ↓ red); other fields stay neutral.
+                if last is not None and hasattr(last, "net_s"):
+                    side = "↓" if last.net_s < -1e-9 else "↑" if last.net_s > 1e-9 else "·"
+                    net_style = ("bold green" if last.net_s > 1e-9
+                                 else "bold red" if last.net_s < -1e-9 else "bold")
+                    stick_line.append("  ", style="dim")
+                    stick_line.append(f"{side}net={last.net_s:+.2f}%", style=net_style)
+                    if last.bars >= 8:
+                        stick_line.append(
+                            f"  eff={last.eff:.3f} gb={last.giveback:.2f} "
+                            f"stick={last.stick:.2f} whip={last.whip_h:.2f}/h",
+                            style="bold",
+                        )
+                    else:
+                        stick_line.append(f"  (warming {last.bars}/8 bars)", style="dim")
+                elif values:
                     stick_line.append("  ", style="dim")
                     stick_line.append(values, style="bold")
             else:
