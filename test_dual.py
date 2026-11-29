@@ -1599,6 +1599,81 @@ def test_against_filter_bare_rsi_and_struct(tmp):
         "skip", "filter_struct_streak_3_up_move_+0.050pct_1.00x_avg_structure_up_rsi_100_with_structure")
 
 
+def test_stick_regime_classify_and_latch(tmp):
+    """HARD_STICK unlocks MAIN; RETURN_CHOP re-locks; thin bars do not invent a lock."""
+    from stick_regime import StickRegime, classify_stick, day_bars_metrics
+
+    open_px = 100_000.0
+    day0 = (START // 86400) * 86400  # UTC midnight of the START day
+
+    def hard_bars(base_ts):
+        out, px = [], open_px
+        for i in range(24):
+            ptb = px
+            px = open_px * (1 - 0.04 * (i + 1) / 24)
+            out.append({"ts": base_ts + i * 300, "ptb": ptb, "fp": px})
+        return out
+
+    def chop_bars(base_ts):
+        # Dump ~2.4% then climb back near open (high giveback / return chop).
+        out, path_px = [], open_px
+        for i in range(12):
+            ptb = path_px
+            path_px = open_px * (1 - 0.002 * (i + 1))
+            out.append({"ts": base_ts + i * 300, "ptb": ptb, "fp": path_px})
+        for i in range(12):
+            ptb = path_px
+            path_px = open_px * (1 - 0.024 + 0.002 * (i + 1))
+            out.append({"ts": base_ts + (12 + i) * 300, "ptb": ptb, "fp": path_px})
+        return out
+
+    hard = hard_bars(day0)
+    m = day_bars_metrics(hard)
+    assert m is not None and classify_stick(m) == "HARD_STICK"
+
+    chop = chop_bars(day0 + 86_400)
+    mc = day_bars_metrics(chop)
+    assert mc is not None and classify_stick(mc) == "RETURN_CHOP"
+
+    reg = StickRegime()
+    assert reg.allow_against_main()  # no bars yet
+    for b in hard:
+        reg.record(b["ts"], b["ptb"], b["fp"])
+    m2 = reg.refresh(now_ts=hard[-1]["ts"])
+    assert m2.tag == "HARD_STICK" and reg.unlocked and reg.allow_against_main()
+
+    for b in chop:
+        reg.record(b["ts"], b["ptb"], b["fp"])
+    m3 = reg.refresh(now_ts=chop[-1]["ts"])  # new UTC day → latch resets, then RETURN_CHOP
+    assert m3.tag == "RETURN_CHOP"
+    assert not reg.unlocked and not reg.allow_against_main()
+
+    # MAIN against on a RETURN_CHOP day: skip with stick_locked
+    win = chop[-1]["ts"] + 300
+    sim = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi")
+    sim.stick_regime = reg
+    three_down = {win - 300: ["Down", False], win - 600: ["Down", False], win - 900: ["Down", True],
+                  win - 1200: ["Up", True]}
+    sim.history = dict(three_down)
+    state = sim.start_window(win, win + 300, "s", "1", now=win, decision_pending=True)
+    # HH/HL up + high RSI so struct_rsi would take — stick gate is what blocks.
+    sim.moves = {}
+    for i in range(1, 13):
+        sim.moves[win - i * 300] = 0.05 if i <= 6 else 0.04
+    action, reason = sim.regime_decision(win, None, -0.05)
+    assert action == "skip" and "stick_locked" in reason, (action, reason)
+    assert state.stick_tag == "RETURN_CHOP"
+
+
+def test_volume_usd_from_stats_endpoint():
+    """Market.stats is often null; volume lives on /v1/markets/{id}/stats."""
+    from predict_feed import _volume_usd_from_market
+
+    assert _volume_usd_from_market({"stats": {"volumeTotalUsd": 12.5}}) == 12.5
+    assert _volume_usd_from_market({"volumeTotalUsd": 9.0}) == 9.0
+    assert _volume_usd_from_market({"stats": None}, market_id=None) == 0.0
+
+
 def test_combo_strategy(tmp):
     sim = combo_sim(tmp, "combo", trend_windows=0)
     sim.history = {START - 300: ["Up", False], START - 600: ["Up", False], START - 900: ["Down", True]}
@@ -1855,6 +1930,7 @@ def main():
             test_against_rsi_agree,
             test_against_move_vs_average,
             test_against_filter_bare_rsi_and_struct,
+            test_stick_regime_classify_and_latch,
             test_combo_strategy,
             test_combo_continue,
             test_combo_trend,
@@ -1869,6 +1945,8 @@ def main():
         print("✅ test_book_and_slugs")
         test_against_trades_path_per_filter()
         print("✅ test_against_trades_path_per_filter")
+        test_volume_usd_from_stats_endpoint()
+        print("✅ test_volume_usd_from_stats_endpoint")
     print("All tests passed")
 
 

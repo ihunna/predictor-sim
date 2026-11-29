@@ -241,6 +241,34 @@ def api_category_by_slug(slug):
     return str(market_id), str(cat_id) if cat_id is not None else None, title, None
 
 
+def _volume_usd_from_market(data, market_id=None):
+    """Predict.fun moved totals to ``GET /v1/markets/{id}/stats``; market.stats is often null."""
+    if not data:
+        return 0.0
+    nested = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+    for key in ("volumeTotalUsd", "volume24hUsd", "volume_usd"):
+        raw = nested.get(key) if nested else None
+        if raw is None:
+            raw = data.get(key)
+        if raw is not None:
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                pass
+    mid = market_id or data.get("id")
+    if mid is None:
+        return 0.0
+    stats = api_get(f"/v1/markets/{mid}/stats")
+    if isinstance(stats, dict):
+        for key in ("volumeTotalUsd", "volume24hUsd"):
+            if stats.get(key) is not None:
+                try:
+                    return float(stats[key])
+                except (TypeError, ValueError):
+                    pass
+    return 0.0
+
+
 def api_fetch_market(market_id):
     """Official ``GET /v1/markets/{id}`` → same shape as ``fetch_market``, or None."""
     data = api_get(f"/v1/markets/{market_id}")
@@ -258,8 +286,7 @@ def api_fetch_market(market_id):
         "resolved": resolved and res_name in ("Up", "Down"),
         "resolution": res_name,
         "status": status,
-        "volume_usd": float((data.get("stats") or {}).get("volumeTotalUsd")
-                            or data.get("volumeTotalUsd") or 0.0),
+        "volume_usd": _volume_usd_from_market(data, market_id),
         "maker_fee_bps": fee,
         "taker_fee_bps": fee,
     }

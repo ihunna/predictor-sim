@@ -24,6 +24,7 @@ except ImportError:  # Windows
     fcntl = None
 
 from logs import format_time
+from stick_regime import StickRegime
 from structure import PriceStructure
 
 # Trades logs can carry huge notes (e.g. repeated per-tick skips before dedupe).
@@ -504,6 +505,10 @@ class WindowState:
     velocity_latched: bool = False
     # Scalp streak-fade: side to buy after exact-N (None = legacy cheaper-side / not armed).
     scalp_fade_side: str | None = None
+    # UTC-day stick vs chop (HARD_STICK / RETURN_CHOP / …) for UI + against MAIN latch.
+    stick_tag: str = ""
+    stick_summary: str = ""
+    stick_unlocked: bool = False
     # Savior exit (one-sided holds): locked once when remaining first hits savior arm.
     savior_cut_cents: int | None = None
     savior_reason: str = ""
@@ -642,6 +647,7 @@ class BaseSim:
         self.current = None
         self.write_lock = threading.Lock()
         self.price_structure = PriceStructure(duration, avg_windows=avg_windows, rsi_windows=rsi_windows)
+        self.stick_regime = StickRegime()
 
     @property
     def structure(self):
@@ -677,7 +683,13 @@ class BaseSim:
 
     def load_updown(self, path):
         """Load official window prices into the shared price-structure trend."""
-        return self.price_structure.load_updown(path)
+        outcomes = self.price_structure.load_updown(path)
+        self.stick_regime.load_updown(path)
+        return outcomes
+
+    def refresh_stick(self, now_ts=None, live_price=None):
+        """UTC-day HARD_STICK / RETURN_CHOP metrics (+ unlock latch)."""
+        return self.stick_regime.refresh(now_ts=now_ts, live_price=live_price)
 
     def move_stats(self, window_start, streak_len=0):
         return self.price_structure.move_stats(window_start, streak_len)
@@ -1229,6 +1241,8 @@ class BaseSim:
     def settle(self, state, outcome, start_price, end_price, prev_move, maker_fee_bps=0, taker_fee_bps=0, notes=()):
         """Writes the trade row and moves the balance. Returns the row dict."""
         self.price_structure.record_move(state.window_start, start_price, end_price)
+        self.stick_regime.record(state.window_start, start_price, end_price)
+        self.stick_regime.refresh(now_ts=state.window_start)
         fee, pnl = self.compute_result(state, outcome, maker_fee_bps, taker_fee_bps)
         hedge = state.hedge_order
         saved = self.would_stop_saved(state, outcome, taker_fee_bps)

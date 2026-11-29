@@ -424,6 +424,11 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
         if atr_cache is not None and getattr(sim, "atr_max_usd", 0) > 0:
             sim.atr_6h = atr_cache.atr
             sim.atr_24h = atr_cache.atr  # back-compat for UI
+        stick = sim.refresh_stick(now_ts=int(now), live_price=btc or None)
+        if stick is not None:
+            state.stick_tag = stick.tag
+            state.stick_summary = stick.summary()
+            state.stick_unlocked = stick.unlocked
         sim.on_tick(now, up_ask, down_ask, btc or 0.0, ptb or 0.0)
         # Announce cancel as soon as it fires (all strats that use cancel_left_pct).
         if not saw_cancel and state.cancelled_time_left is not None:

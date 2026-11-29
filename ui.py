@@ -68,6 +68,8 @@ def skip_label(state):
             return "RSI"
         if note.startswith("streak_"):
             return "streak"
+        if "stick_locked" in note or note.startswith("stick_"):
+            return "stick lock"
     return "skipped"
 
 
@@ -656,6 +658,14 @@ class Dashboard:
                         bit += " vel —"
                 elif vel_max > 0:
                     bit += " vel —"
+            stick_bit = state.stick_summary if state.stick_summary else ""
+            if not stick_bit:
+                stick = getattr(sim, "stick_regime", None)
+                last = getattr(stick, "last", None) if stick is not None else None
+                if last is not None and getattr(last, "summary", None):
+                    stick_bit = last.summary()
+            if stick_bit:
+                bit += f" · {stick_bit}"
             return bit
 
         if sim.strategy == "leader":

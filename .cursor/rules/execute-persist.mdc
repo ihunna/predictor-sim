@@ -1,0 +1,50 @@
+---
+description: Phrase "execute persist" → add hard 6h net gate to against MAIN only
+alwaysApply: true
+---
+
+# Execute persist (against MAIN)
+
+When the user says **execute persist** (or clearly means that phrase):
+
+## Do
+
+Add a **persistence / hard-move** gate to **against MAIN only** (`against_filter=struct_rsi`).
+Do **not** add it to bare, struct-only, or rsi-only against filters unless they explicitly ask.
+
+## Spec
+
+Keep existing MAIN gates (exact-`against_min_streak`, against-structure, RSI agree, ask ≤ `against_max_cents`, hold-to-settle defaults).
+
+**New gate (in addition):** over the last **6 hours** of closed windows for that duration,
+
+\[
+\text{net\%} = 100 \times \frac{\text{last closed final} - \text{PTB of window 6h ago}}{\text{PTB of window 6h ago}}
+\]
+
+- Local structure **down** → require `net% ≤ −2`
+- Local structure **up** → require `net% ≥ +2`
+- Otherwise → **skip** (not hard enough / wrong way)
+
+Lookback in bars: `round(6 * 60 / duration)` (5m→72, 15m→24, 60m→6).
+
+## Evidence snapshot (do not re-litigate unless asked)
+
+Full BTC updown ~Oct 12–Nov 17; exact-2; fill `lowest_*`≤55¢; PnL flat 55¢ hold; C=8.
+
+| Gate | Combined n | WR | $ |
+|------|------------|----|---|
+| Hard 2% + local (MAIN) | 34 | 68% | +$34 (mostly 5m n=27 +$41) |
+| Local when not hard | 641 | 55% | −$20 |
+| Hard alone (no local) | 90 | 59% | +$28 |
+
+Hard regime ≈ **6%** of windows (~2.2d / ~36d). 15m/60m hard+local were thin.
+
+## Implementation checklist
+
+1. Wire into `AgainstSim.regime_decision` for `struct_rsi` only.
+2. CLI/default flag if useful (e.g. `--against-persist-net 2` / `0`=off); MAIN default should match what user asks at execute time.
+3. Log net% + skip reason when blocked.
+4. Unit test: down structure + net −2.1% passes; −1.9% skips; up +2.1% passes.
+5. Note in `DECISIONS.md` as IMPLEMENTED; clear/update `TO-BE-ADDED.md` entry.
+6. Do **not** change bare CSV paths or bare behavior.

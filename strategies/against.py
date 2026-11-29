@@ -19,6 +19,7 @@ One bet per streak: a streak that keeps going is skipped until it breaks. Entry 
 last ``avg_windows``; it is always logged. ``take_profit_all`` puts a resting sell limit on every bet;
 ``take_profit_cents=0`` turns it off."""
 from logs import format_time
+from stick_regime import MIN_BARS
 from .combo import ComboSim
 
 # RSI must lean with structure (struct_rsi) or with the bet side (rsi filter).
@@ -68,8 +69,9 @@ class AgainstSim(ComboSim):
             skip = "trending-side streak / mixed / unknown structure"
         else:
             gate = (f"against the price structure (non-trending side) with RSI agreeing "
-                    f"(up>{self.rsi_agree_up:g} / down<{self.rsi_agree_down:g})")
-            skip = "trending-side streak / mixed / unknown / RSI mid or disagree"
+                    f"(up>{self.rsi_agree_up:g} / down<{self.rsi_agree_down:g}); "
+                    f"UTC-day HARD_STICK unlock / RETURN_CHOP re-lock")
+            skip = "trending-side streak / mixed / unknown / RSI mid or disagree / stick-locked"
         return (
             f"Against [{self.against_filter}]: at exactly {self.against_min_streak} same winners in a row "
             f"{gate}{vs_avg}, buy {self.contracts} of the other side when ask ≤{self.against_max_cents}¢ "
@@ -180,6 +182,17 @@ class AgainstSim(ComboSim):
                     return "skip", f"{reason}_rsi_disagree"
                 else:
                     return "skip", f"{reason}_rsi_mid"
+            # MAIN only: require HARD_STICK unlock latch (RETURN_CHOP re-locks).
+            # Thin day (< MIN_BARS) → no gate / no tag (do not invent a lock).
+            stick = self.refresh_stick(now_ts=window_start)
+            if here and stick is not None:
+                state.stick_tag = stick.tag
+                state.stick_summary = stick.summary()
+                state.stick_unlocked = stick.unlocked
+            if stick is not None and stick.bars >= MIN_BARS:
+                reason += f"_stick_{stick.tag.lower()}"
+                if not self.stick_regime.allow_against_main():
+                    return "skip", f"{reason}_stick_locked"
         take_profit = self.take_profit_cents > 0 and self.take_profit_all
         if take_profit:
             reason += f"_tp_{self.take_profit_cents}c"
