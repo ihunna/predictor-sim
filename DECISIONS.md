@@ -2,6 +2,18 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-11-30 — IMPLEMENTED: preopen defend cover / both-way (no sell)
+
+One-sided defend (**no sell-to-cut-loss** — PP too small to eat realized cuts):
+
+1. **Clear winner** (ask ≥ `--defend-min-winner`, default **65¢**) → buy **winner
+   only**, `Q = ceil((cost+profit)/(1−ask))` up to `--defend-cover-cap` (default 200).
+2. **Else** → **both-way** if asks still have a gap (`Pw+Pl < 1`): buy equal Q of
+   winner + loser at ask so either outcome can flatten.
+3. If neither fits (no gap / over cap) → keep resting; never sell the loser.
+
+Toggle: `--preopen-defend` / `--no-preopen-defend`.
+
 ## 2026-11-30 — IMPLEMENTED: farm dual (decided-window sequential 99¢ pair)
 
 New `--strategy farm_dual`: current window only. Wait until the book is **decided**

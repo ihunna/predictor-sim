@@ -556,7 +556,8 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 49¢) on the *next* market "
-                             "from current window open; keep resting till window end (no cancel). "
+                             "from current window open; one-fill → (1−P) pair; one-sided clear-winner "
+                             "cover defend (see --preopen-defend); keep resting till end. "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
                              "for a 99¢ pair. "
@@ -656,6 +657,22 @@ def parse_args():
                         help="Farm dual: loser ask ≤ this (default 10).")
     parser.add_argument("--farm-win", type=int, default=90, metavar="CENTS",
                         help="Farm dual: winner ask ≥ this (default 90).")
+    parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
+                        help="Preopen: when one-sided, buy clear winner sized to cover+profit "
+                             "(default on).")
+    parser.add_argument("--defend-delta", type=float, default=0.0, metavar="PCT",
+                        help="Preopen defend: |BTC Δ| above this picks winner; 0 = any move, "
+                             "else higher ask (default 0).")
+    parser.add_argument("--defend-max-left-pct", type=float, default=100.0, metavar="PCT",
+                        help="Preopen defend: only when this %% of window or less remains "
+                             "(default 100 = any time once winner is clear).")
+    parser.add_argument("--defend-min-winner", type=int, default=65, metavar="CENTS",
+                        help="Preopen defend: winner ask ≥ this = clear → cover winner only "
+                             "(default 65). Below that, both-way if ask gap.")
+    parser.add_argument("--defend-profit", type=int, default=1, metavar="CENTS",
+                        help="Preopen defend: extra ¢/contract of profit in cover size (default 1).")
+    parser.add_argument("--defend-cover-cap", type=int, default=200, metavar="N",
+                        help="Preopen defend: max contracts per cover/both-way leg (default 200).")
 
     parser.add_argument("--scalp-streak", type=int, default=None, metavar="N",
                         help="Scalp: exact streak length to fade (buy other side). "
@@ -1025,7 +1042,15 @@ def main():
         pre_common["stop_loss_seconds"] = 0
         pre_common["cancel_left_pct"] = 0.0
         pre_common["savior_left_pct"] = 0.0
-        sim = PreopenDualSim(*sim_args, **pre_common)
+        sim = PreopenDualSim(
+            *sim_args, **pre_common,
+            defend=args.preopen_defend,
+            defend_delta_pct=args.defend_delta,
+            defend_max_left_pct=args.defend_max_left_pct,
+            defend_min_winner_cents=args.defend_min_winner,
+            defend_profit_cents=args.defend_profit,
+            defend_cover_cap=args.defend_cover_cap,
+        )
     elif strategy == "gap_dual":
         if not 1 <= args.gap_lose <= 49:
             raise SystemExit("--gap-lose must be between 1 and 49")

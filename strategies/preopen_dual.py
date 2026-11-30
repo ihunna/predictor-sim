@@ -5,8 +5,15 @@ Correct flow:
 2. UI shows N+1 orders as sub-info (filled / still open).
 3. When one side fills at P, cancel the other and rest it at (1−P) so the pair sums to $1
    (e.g. Up@49 → Down@51). Applies preopen and after handoff.
-4. When N+1 becomes current, keep those orders (incl. any reprice) and probe N+2.
+4. If still one-sided:
+   - **Clear winner** (ask ≥ threshold) → buy **only the winner**, sized to cover
+     cost+profit (no sell-to-cut-loss).
+   - **Else** → both-way: buy winner + extra loser priced with a real gap
+     (asks sum < $1) so either outcome can flatten.
+5. When N+1 becomes current, keep those orders (incl. any reprice) and probe N+2.
 """
+
+import math
 
 from sim import BaseSim, Order
 
@@ -17,12 +24,23 @@ class PreopenDualSim(BaseSim):
     strategy = "preopen_dual"
     start_mode = "dual"
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, defend_delta_pct=0.0, defend_max_left_pct=100.0,
+                 defend_min_winner_cents=65, defend_profit_cents=1,
+                 defend_cover_cap=200, defend=True, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
         super().__init__(*args, **kwargs)
+        self.defend = bool(defend)
+        # 0 = any non-zero Δ counts; book (higher ask) is the fallback.
+        self.defend_delta_pct = max(0.0, float(defend_delta_pct))
+        self.defend_max_left_pct = max(0.0, min(100.0, float(defend_max_left_pct)))
+        # Winner ask ≥ this → clear winner → cover-buy winner only.
+        self.defend_min_winner_cents = max(1, min(99, int(defend_min_winner_cents)))
+        self.defend_profit_cents = max(0, int(defend_profit_cents))
+        # Max contracts for a single cover/both-way leg (no sell path).
+        self.defend_cover_cap = max(self.contracts, int(defend_cover_cap))
         self._reset_probe()
 
     def _reset_probe(self):
@@ -46,12 +64,46 @@ class PreopenDualSim(BaseSim):
             f", maker rebate {self.maker_rebate_pct:.0%}"
             if self.maker_rebate_pct > 0 else ""
         )
+        if self.defend:
+            defend = (
+                f"; one-sided: clear≥{self.defend_min_winner_cents}¢ → cover winner only; "
+                f"else both-way if ask gap (cap {self.defend_cover_cap})"
+            )
+        else:
+            defend = "; defend off"
         return (
             f"Preopen dual: rest both @{self.limit_cents}¢ x{self.contracts} on next market; "
-            f"on one fill reprice other @ (1−fill) for $1 pair{rebate}; "
+            f"on one fill reprice other @ (1−fill) for $1 pair{rebate}{defend}; "
             f"keep resting till end; no cancel "
             f"| capital ${self.capital:.2f} ({self.capital_source})"
         )
+
+    def defend_max_left_seconds(self):
+        if not self.defend or self.defend_max_left_pct <= 0:
+            return 0.0
+        return self.duration * 60 * self.defend_max_left_pct / 100.0
+
+    def cover_contracts(self, first_cost, win_ask):
+        """Contracts to flatten cost+profit if winner pays. None if ask too dear / over cap."""
+        edge = 1.0 - win_ask
+        if edge <= 0.005:
+            return None
+        profit = self.defend_profit_cents * self.contracts / 100.0
+        qty = int(math.ceil((first_cost + profit) / edge - 1e-9))
+        if qty <= 0 or qty > self.defend_cover_cap:
+            return None
+        return qty
+
+    def both_way_contracts(self, first_cost, win_ask, lose_ask):
+        """Equal size on winner + extra loser when asks still have a gap (sum < $1)."""
+        gap = 1.0 - (win_ask + lose_ask)
+        if gap <= 0.005:
+            return None
+        profit = self.defend_profit_cents * self.contracts / 100.0
+        qty = int(math.ceil((first_cost + profit) / gap - 1e-9))
+        if qty <= 0 or qty > self.defend_cover_cap:
+            return None
+        return qty
 
     def begin_next_probe(self, next_window_start, next_window_end):
         """Start (or keep) probing the market that opens at ``next_window_start``."""
@@ -195,7 +247,9 @@ class PreopenDualSim(BaseSim):
         return "preopen_none"
 
     def _sync_reason(self, state):
-        reason = self._fill_reason({o.side for o in state.orders if o.filled})
+        if getattr(state, "preopen_defended", False):
+            return  # keep defend_* reason
+        reason = self._fill_reason({o.side for o in state.orders if o.kind == "main" and o.filled})
         if reason != state.action_reason:
             state.action_reason = reason
             state.note(reason)
@@ -261,8 +315,104 @@ class PreopenDualSim(BaseSim):
         self._reset_probe()
         return state
 
+    def _clear_winner(self, state, up_ask, down_ask):
+        """Winner near expiry: BTC Δ vs PTB when decisive, else higher ask on the book."""
+        move = state.btc_move_pct
+        thr = self.defend_delta_pct
+        if move is not None:
+            if move > thr + 1e-12:
+                return "Up", up_ask
+            if move < -thr - 1e-12:
+                return "Down", down_ask
+            # Flat Δ within thr → fall through to book.
+        if up_ask <= 0 or down_ask <= 0:
+            return None
+        if abs(up_ask - down_ask) < 1e-9:
+            return None  # tied book — wait
+        if up_ask > down_ask:
+            return "Up", up_ask
+        return "Down", down_ask
+
+    def _maybe_defend_winner(self, state, remaining, asks):
+        """One-sided: clear winner → cover winner only; else both-way if ask gap. Never sell."""
+        if not self.defend or getattr(state, "preopen_defended", False):
+            return
+        if any(o.kind == "hedge" for o in state.orders):
+            state.preopen_defended = True
+            return
+        if self.defend_max_left_pct < 100.0 - 1e-9:
+            max_left = self.defend_max_left_seconds()
+            if remaining > max_left + 1e-9:
+                return
+        mains = [o for o in state.orders if o.kind == "main"]
+        filled = [o for o in mains if o.filled]
+        open_mains = [o for o in mains if not o.filled]
+        if len(filled) != 1:
+            return
+        held = filled[0]
+        clear = self._clear_winner(state, asks["Up"], asks["Down"])
+        if not clear:
+            return
+        win_side, win_ask = clear
+        if win_side == held.side:
+            return  # holding the winner — let it ride
+        lose_side = "Down" if win_side == "Up" else "Up"
+        lose_ask = asks[lose_side]
+        first_cost = held.fill_price * held.contracts
+        min_clear = self.defend_min_winner_cents / 100.0
+        move = state.btc_move_pct
+        d_part = f"d{move:+.3f}" if move is not None else "d_book"
+        win_c = int(round(win_ask * 100))
+
+        # --- Clear winner: buy winner only (sized to cover). No sell. ---
+        if win_ask >= min_clear - 1e-12:
+            qty = self.cover_contracts(first_cost, win_ask)
+            if qty is None:
+                return  # too dear / over cap — keep resting, try later; never sell
+            for other in list(open_mains):
+                state.orders.remove(other)
+            hedge = Order(win_side, "hedge", win_ask, qty, remaining, fresh=True)
+            state.orders.append(hedge)
+            hedge.check(remaining, win_ask)
+            state.hedge_time_left = remaining
+            state.preopen_defended = True
+            note = (
+                f"defend_cover_{win_side.lower()}_{win_c}c_x{qty}_"
+                f"after_{held.side.lower()}_{d_part}_left{remaining:.0f}"
+            )
+            state.note(note)
+            state.action_reason = note
+            return
+
+        # --- Not clear: both-way if asks still have a gap (sum < $1). ---
+        if lose_ask <= 0:
+            return
+        qty = self.both_way_contracts(first_cost, win_ask, lose_ask)
+        if qty is None:
+            return
+        for other in list(open_mains):
+            state.orders.remove(other)
+        # Price to match: lift both at ask while gap remains (sum < 1).
+        win_o = Order(win_side, "hedge", win_ask, qty, remaining, fresh=True)
+        lose_o = Order(lose_side, "profit", lose_ask, qty, remaining, fresh=True)
+        state.orders.append(win_o)
+        state.orders.append(lose_o)
+        win_o.check(remaining, win_ask)
+        lose_o.check(remaining, lose_ask)
+        state.hedge_time_left = remaining
+        state.preopen_defended = True
+        lose_c = int(round(lose_ask * 100))
+        note = (
+            f"defend_both_{win_side.lower()}_{win_c}c+"
+            f"{lose_side.lower()}_{lose_c}c_x{qty}_"
+            f"gap{int(round((1 - win_ask - lose_ask) * 100))}c_"
+            f"{d_part}_left{remaining:.0f}"
+        )
+        state.note(note)
+        state.action_reason = note
+
     def _trade_tick(self, state, now, remaining, up_ask, down_ask):
-        """Continue filling any still-open preopen legs; reprice other to (1−fill) after one fill.
+        """Continue filling preopen legs; $1 reprice; cover / both-way defend (no sell).
 
         Even while ``decision_pending`` (structure/UI refresh), resting legs can still fill.
         """
@@ -273,6 +423,10 @@ class PreopenDualSim(BaseSim):
             for order in state.orders:
                 order.check(remaining, asks[order.side])
             self._maybe_complete_pair(state.orders, remaining, asks, state=state)
+            self._maybe_defend_winner(state, remaining, asks)
+            # Hedge may lift same tick.
+            for order in state.orders:
+                order.check(remaining, asks[order.side])
             self._sync_reason(state)
         if state.decision_pending:
             return

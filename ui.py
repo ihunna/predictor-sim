@@ -780,8 +780,14 @@ class Dashboard:
             if state is not None and state.action:
                 skip += f" · {state.action}"
         elif sim.strategy == "preopen_dual":
-            skip = (f"rest both @{sim.limit_cents}¢ on next mkt · on one fill reprice other "
-                    f"@(1−fill) for $1 pair · hand off · no cancel")
+            if getattr(sim, "defend", True):
+                skip = (
+                    f"rest both @{sim.limit_cents}¢ · one-fill→(1−P) · "
+                    f"clear≥{getattr(sim, 'defend_min_winner_cents', 65)}¢→cover winner; "
+                    f"else both-way if gap"
+                )
+            else:
+                skip = (f"rest both @{sim.limit_cents}¢ · one-fill→(1−P) · defend off")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"
