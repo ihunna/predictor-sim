@@ -2,6 +2,52 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-11-30 — IMPLEMENTED: farm dual (decided-window sequential 99¢ pair)
+
+New `--strategy farm_dual`: current window only. Wait until the book is **decided**
+(loser ask ≤ `--farm-lose` default **10¢**, winner ask ≥ `--farm-win` default **90¢**),
+e.g. Up 93 / Down 7. Then rest loser @ ask − `--limit` (default **1¢**); after that
+fill at P, rest winner @(99¢ − P) so the pair sums to **99¢**. No cancel. Edge when
+both fill = +1¢/contract (+ maker rebate); designed for LP/reward farming with
+minimal directional risk on slow 60m books. Trades: `*-predict-farm_dual-trades.csv`.
+
+## 2026-11-30 — IMPLEMENTED: gap dual (1¢ pair gap on proper loser dip)
+
+New `--strategy gap_dual`: in-window only (no preopen). Wait until one side is
+**losing properly** (ask ≤ `--gap-lose`, default **40¢**), then rest:
+- loser @ ask − `--limit` (default **1¢**)
+- winner-side @ (1 − loser_ask)
+so the two limits sum to **99¢**. No cancel / no flatten.
+Trades: `*-predict-gap_dual-trades.csv`.
+
+## 2026-11-30 — IMPLEMENTED: preopen one-fill → reprice other to (1−fill)
+
+After exactly one side fills at P, cancel the other @49 and rest it at **(1−P)**
+so the pair sums to **$1** (Up@49 → Down@51). Same rule preopen and in-window.
+Both-fill settle edge = 0; edge is maker rebate only. Still holds if second never fills.
+
+## 2026-11-30 — FIX: preopen maker@49 (+2¢) + UP/DOWN rebate in PnL
+
+Preopen rests as **maker only** (no first-look taker lift). Both@49 before any one-fill
+reprice would lock +2¢; after reprice the second leg targets the $1 complement.
+`compute_result` credits **25% maker rebate** of the taker fee on maker fills;
+API `maker_fee_bps` is 0 (makers pay nothing).
+
+## 2026-11-30 — FIX: preopen dual continuous next+current tracking
+
+Handoff keeps **both** resting legs (not only preopen fills). While window N runs,
+UI shows next (N+1) Up/Down as sub-info (open/filled). When N+1 opens, those orders
+keep filling on its book and a fresh probe starts for N+2. `prepare_next` retries
+every 5s if the next book never attaches.
+
+## 2026-11-30 — IMPLEMENTED: preopen dual @49¢ (probe early, rest till end)
+
+New `--strategy preopen_dual`: from current window open, subscribe to the **next**
+market and rest both buys at `--limit` (default **49¢**). Fills can happen preopen
+or after open — unfilled legs **keep resting until fill or window end**. **No cancel,
+no flatten**. No *new* pair after open (only the preopen resting orders). Data probe
+via `*-predict-preopen-dual-trades.csv`.
+
 ## 2026-11-12 — IMPLEMENTED: against entry max 50→55¢
 
 Against `--against-max` default **55¢** (was 50). Live miss: exact-2 bare armed Down but

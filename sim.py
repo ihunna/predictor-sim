@@ -615,11 +615,13 @@ class BaseSim:
                  max_prev_move_pct=0.0, cancel_left_pct=67.0, hedge_cents=0, stop_loss_seconds=0, stop_loss_live=False,
                  stop_loss_min_cents=0, reload_to=0.0, reloaded_total=0.0, avg_windows=24, rsi_windows=14,
                  savior_left_pct=0.0, savior_force_left_pct=20.0, savior_stall_pct=10.0,
-                 trade_hours=None, hours_utc_offset=1.0):
+                 trade_hours=None, hours_utc_offset=1.0, maker_rebate_pct=0.25):
         # Optional local-time entry window for every strategy: (start_hour,
         # end_hour) wall-clock at UTC+hours_utc_offset; None = trade 24h.
         self.trade_hours = trade_hours
         self.hours_utc_offset = float(hours_utc_offset)
+        # Predict UP/DOWN maker rebate = this share of the taker fee on maker fills (0 = off).
+        self.maker_rebate_pct = max(0.0, float(maker_rebate_pct))
         self.max_prev_move_pct = max_prev_move_pct
         self.stop_loss_seconds = stop_loss_seconds
         self.stop_loss_live = stop_loss_live
@@ -1074,11 +1076,18 @@ class BaseSim:
                 filled = tuple(o for o in state.orders if o.filled)
                 state.stop_checks[seconds] = (loser, excess, bid, filled)
 
-    @staticmethod
-    def _pnl_of(filled, outcome, maker_fee_bps, taker_fee_bps, sold_side=None, sold=0, bid=0.0):
+    def _fill_fee(self, order, maker_fee_bps, taker_fee_bps):
+        """Taker pays taker_fee_bps; maker pays maker_fee_bps and is credited rebate_pct of the taker fee."""
+        notional = order.fill_price * order.contracts
+        if order.taker:
+            return notional * taker_fee_bps / 10000.0
+        fee = notional * maker_fee_bps / 10000.0
+        fee -= notional * taker_fee_bps * self.maker_rebate_pct / 10000.0
+        return fee
+
+    def _pnl_of(self, filled, outcome, maker_fee_bps, taker_fee_bps, sold_side=None, sold=0, bid=0.0):
         cost = sum(o.fill_price * o.contracts for o in filled)
-        fee = sum(o.fill_price * o.contracts * (taker_fee_bps if o.taker else maker_fee_bps) / 10000.0
-                  for o in filled)
+        fee = sum(self._fill_fee(o, maker_fee_bps, taker_fee_bps) for o in filled)
         payout = bid * sold
         fee += bid * sold * taker_fee_bps / 10000.0
         for s in ("Up", "Down"):
@@ -1203,7 +1212,10 @@ class BaseSim:
         return state
 
     def compute_result(self, state, outcome, maker_fee_bps=0, taker_fee_bps=0):
-        """(fee, pnl) for a finished window; pnl is None when the outcome is unknown."""
+        """(fee, pnl) for a finished window; pnl is None when the outcome is unknown.
+
+        ``fee`` is net fees minus maker rebates (negative when rebates exceed fees).
+        """
         fee = 0.0
         cost = 0.0
         payout = 0.0
@@ -1211,8 +1223,7 @@ class BaseSim:
             if not order.filled:
                 continue
             cost += order.fill_price * order.contracts
-            bps = taker_fee_bps if order.taker else maker_fee_bps
-            fee += order.fill_price * order.contracts * bps / 10000.0
+            fee += self._fill_fee(order, maker_fee_bps, taker_fee_bps)
         if state.stop_side:
             sale = state.stop_price * state.stop_contracts
             payout += sale

@@ -279,6 +279,8 @@ def api_fetch_market(market_id):
         res_name = resolution.get("name")
     else:
         res_name = None
+    # Predict: makers pay 0; takers pay feeRateBps. Maker rebate (share of taker fee) is
+    # applied in BaseSim.compute_result via maker_rebate_pct (25% on UP/DOWN).
     fee = int(data.get("feeRateBps") or 0)
     status = data.get("status") or data.get("tradingStatus") or ""
     resolved = bool(res_name in ("Up", "Down")) or str(status).upper() in ("RESOLVED", "SETTLED")
@@ -287,7 +289,7 @@ def api_fetch_market(market_id):
         "resolution": res_name,
         "status": status,
         "volume_usd": _volume_usd_from_market(data, market_id),
-        "maker_fee_bps": fee,
+        "maker_fee_bps": 0,
         "taker_fee_bps": fee,
     }
 

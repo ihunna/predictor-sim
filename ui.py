@@ -470,53 +470,6 @@ class Dashboard:
             parts.append(struct_line)
 
             parts.append(Text(""))
-            # UTC-day stick vs chop detector (own body line — panel title truncates).
-            stick_line = Text()
-            stick_line.append("Stick ", style="dim")
-            stick = getattr(sim, "stick_regime", None)
-            last = getattr(stick, "last", None) if stick is not None else None
-            stick_tag = (state.stick_tag or (last.tag if last else "") or "").strip()
-            unlocked = bool(state.stick_unlocked) if state.stick_tag else bool(
-                getattr(stick, "unlocked", False) if stick is not None else False)
-            values = ""
-            if last is not None and hasattr(last, "values"):
-                values = last.values()
-            elif state.stick_summary:
-                values = state.stick_summary
-            if stick_tag:
-                tag_style = (
-                    "bold green" if stick_tag == "HARD_STICK"
-                    else "bold cyan" if stick_tag == "SOFT_STICK"
-                    else "bold red" if stick_tag == "RETURN_CHOP"
-                    else "bold yellow"
-                )
-                stick_line.append(stick_tag, style=tag_style)
-                stick_line.append("  ", style="dim")
-                stick_line.append("UNLOCK" if unlocked else "LOCK",
-                                  style="bold green" if unlocked else "bold red")
-                # Color only signed net (↑ green / ↓ red); other fields stay neutral.
-                if last is not None and hasattr(last, "net_s"):
-                    side = "↓" if last.net_s < -1e-9 else "↑" if last.net_s > 1e-9 else "·"
-                    net_style = ("bold green" if last.net_s > 1e-9
-                                 else "bold red" if last.net_s < -1e-9 else "bold")
-                    stick_line.append("  ", style="dim")
-                    stick_line.append(f"{side}net={last.net_s:+.2f}%", style=net_style)
-                    if last.bars >= 8:
-                        stick_line.append(
-                            f"  eff={100 * last.eff:.1f}% gb={100 * last.giveback:.0f}% "
-                            f"stick={100 * last.stick:.0f}% whip={last.whip_h:.2f}/h",
-                            style="bold",
-                        )
-                    else:
-                        stick_line.append(f"  (warming {last.bars}/8 bars)", style="dim")
-                elif values:
-                    stick_line.append("  ", style="dim")
-                    stick_line.append(values, style="bold")
-            else:
-                stick_line.append("--", style="dim")
-            parts.append(stick_line)
-
-            parts.append(Text(""))
             price_line = Text()
             price_line.append("PTB ", style="dim")
             price_line.append(format_dollar(ptb) if ptb else "--", style="bold")
@@ -661,6 +614,63 @@ class Dashboard:
                     summary.append(" · if Down wins ")
                     summary.append(f"{if_down:+.2f}", style="bold green" if if_down >= 0 else "bold red")
                 parts.append(summary)
+
+            next_probe = socket_info.get("next_probe") if sim.strategy == "preopen_dual" else None
+            if next_probe:
+                parts.append(Text(""))
+                nxt = Text()
+                nxt.append("Next ", style="dim")
+                ws = next_probe.get("window_start")
+                nxt.append(
+                    f"{hhmm(ws) if ws else '—'}",
+                    style="bold",
+                )
+                up_ask_n = next_probe.get("up_ask") or 0
+                down_ask_n = next_probe.get("down_ask") or 0
+                if up_ask_n > 0 or down_ask_n > 0:
+                    nxt.append("  ", style="dim")
+                    nxt.append(
+                        format_token_cents(up_ask_n) if up_ask_n > 0 else "--",
+                        style="bold green",
+                    )
+                    nxt.append(" / ", style="dim")
+                    nxt.append(
+                        format_token_cents(down_ask_n) if down_ask_n > 0 else "--",
+                        style="bold red",
+                    )
+                nxt.append(
+                    f"  both @{next_probe.get('limit_cents', sim.limit_cents)}¢×"
+                    f"{next_probe.get('contracts', sim.contracts)}  ",
+                    style="dim",
+                )
+                nxt.append(str(next_probe.get("summary") or "—"), style="bold cyan")
+                parts.append(nxt)
+                for label, color in (("Up", "green"), ("Down", "red")):
+                    side = (next_probe.get("sides") or {}).get(label) or {}
+                    status = side.get("status") or "waiting"
+                    ask = up_ask_n if label == "Up" else down_ask_n
+                    line = Text(f"   {label:<5} ", style=color)
+                    line.append(
+                        (format_token_cents(ask) if ask > 0 else "--") + "  ",
+                        style=f"bold {color}" if ask > 0 else "dim",
+                    )
+                    if status == "filled":
+                        fill_c = side.get("fill_cents")
+                        line.append(
+                            f"[filled] {next_probe.get('contracts', sim.contracts)} @ {fill_c}¢",
+                            style="bold green",
+                        )
+                        if side.get("taker"):
+                            line.append(" (instant)", style="dim")
+                    elif status == "open":
+                        line.append(
+                            f"[open] buying {next_probe.get('contracts', sim.contracts)} @ "
+                            f"{side.get('price_cents', sim.limit_cents)}¢",
+                            style="yellow",
+                        )
+                    else:
+                        line.append("waiting for next book", style="dim")
+                    parts.append(line)
         else:
             parts.append(Text("Waiting for the first window...", style="dim"))
 
@@ -769,6 +779,30 @@ class Dashboard:
             skip += _struct_rsi_now()
             if state is not None and state.action:
                 skip += f" · {state.action}"
+        elif sim.strategy == "preopen_dual":
+            skip = (f"rest both @{sim.limit_cents}¢ on next mkt · on one fill reprice other "
+                    f"@(1−fill) for $1 pair · hand off · no cancel")
+            skip += _struct_rsi_now()
+            if state is not None and state.action_reason:
+                skip += f" · {state.action_reason}"
+            probe = socket_info.get("next_probe") if socket_info else None
+            if probe and probe.get("summary"):
+                skip += f" · next {probe['summary']}"
+        elif sim.strategy == "gap_dual":
+            skip = (f"wait loser ≤{getattr(sim, 'lose_max_cents', 40)}¢ → "
+                    f"loser @{getattr(sim, 'below_cents', 1)}¢ below ask + "
+                    f"winner-side @(1−loser) · 99¢ pair · no cancel")
+            skip += _struct_rsi_now()
+            if state is not None and state.action_reason:
+                skip += f" · {state.action_reason}"
+        elif sim.strategy == "farm_dual":
+            skip = (f"wait decided loser≤{getattr(sim, 'lose_max_cents', 10)}¢ "
+                    f"& winner≥{getattr(sim, 'win_min_cents', 90)}¢ → "
+                    f"loser @ask−{getattr(sim, 'below_cents', 1)}¢ then "
+                    f"winner @(99¢−fill) · no cancel")
+            skip += _struct_rsi_now()
+            if state is not None and state.action_reason:
+                skip += f" · {state.action_reason}"
         elif sim.strategy == "scalp":
             need = getattr(sim, "require_structure", "") or "any"
             zone = getattr(sim, "rsi_zone", None)
@@ -841,6 +875,12 @@ class Dashboard:
                 prices += f" · Δcap ${sim.delta_cap_usd:.0f}"
         elif sim.strategy == "dual":
             prices = f"both @{sim.limit_cents}¢"
+        elif sim.strategy == "preopen_dual":
+            prices = f"preopen both @{sim.limit_cents}¢"
+        elif sim.strategy == "gap_dual":
+            prices = f"gap dual ask−{sim.limit_cents}¢"
+        elif sim.strategy == "farm_dual":
+            prices = f"farm ≤{getattr(sim, 'lose_max_cents', 10)}¢/≥{getattr(sim, 'win_min_cents', 90)}¢"
         else:
             prices = f"{sim.limit_cents}¢"
         header = (f"Predict.fun {sim.strategy} · {self.coin.upper()} {self.duration}m · {prices} × {sim.contracts} "

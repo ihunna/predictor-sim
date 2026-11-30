@@ -19,7 +19,8 @@ from logs import format_lowest_cents, format_time, log_to_csv
 from sim import last_capital_after, last_reloaded_total
 from btc_atr import ATR_HOURS, HourlyAtr
 from strategies import (
-    AgainstSim, ComboSim, DualSim, LeaderSim, ScalpSim, STRATEGIES,
+    AgainstSim, ComboSim, DualSim, FarmDualSim, GapDualSim, LeaderSim, PreopenDualSim, ScalpSim,
+    STRATEGIES,
     scalp_atr_max_usd, scalp_cancel_left_pct, scalp_delta_cap_usd,
     scalp_target_cents, scalp_velocity_max_usd_per_min, scalp_warmup_seconds,
 )
@@ -151,6 +152,15 @@ def decide_window(ui, ws, sim, state, coin, duration, feed_id):
     if sim.strategy == "dual":
         decide_dual(ui, sim, state, prev_move)
         return
+    if sim.strategy == "preopen_dual":
+        decide_preopen_dual(ui, sim, state, prev_move)
+        return
+    if sim.strategy == "gap_dual":
+        decide_gap_dual(ui, sim, state, prev_move)
+        return
+    if sim.strategy == "farm_dual":
+        decide_farm_dual(ui, sim, state, prev_move)
+        return
     if sim.strategy == "scalp":
         decide_scalp(ui, sim, state, prev_move)
         return
@@ -198,6 +208,37 @@ def decide_dual(ui, sim, state, prev_move):
         message = f"[skip] Skipping dual ({reason}; {streak}): logging this window without trading."
     else:
         message = (f"Dual window ({streak}): placing both {sim.limit_cents}¢ x{sim.contracts} limits.")
+    ui.prev_move_known(state, prev_move, message)
+
+
+def decide_preopen_dual(ui, sim, state, prev_move):
+    """Orders were handed off from the prior window's next-probe; release the hold."""
+    _fill_structure(sim, state, prev_move)
+    sim.resolve_decision(state)
+    reason = state.action_reason or "preopen_none"
+    open_n = sum(1 for o in state.orders if not o.filled)
+    message = (f"Preopen dual ({reason}): both @{sim.limit_cents}¢ x{sim.contracts} "
+               f"from prior probe; {open_n} leg(s) still resting · also probing next.")
+    ui.prev_move_known(state, prev_move, message)
+
+
+def decide_gap_dual(ui, sim, state, prev_move):
+    """No pre-gate; wait for a proper loser dip, then rest the 1¢-gap pair."""
+    _fill_structure(sim, state, prev_move)
+    sim.resolve_decision(state)
+    message = (f"Gap dual: wait for a proper loser dip (ask ≤{sim.lose_max_cents}¢), "
+               f"then rest loser @{sim.below_cents}¢ below ask + winner-side @(1−loser_ask) "
+               f"(99¢ pair) x{sim.contracts}.")
+    ui.prev_move_known(state, prev_move, message)
+
+
+def decide_farm_dual(ui, sim, state, prev_move):
+    """No pre-gate; wait for a decided book, then sequential 99¢ pair for LP farming."""
+    _fill_structure(sim, state, prev_move)
+    sim.resolve_decision(state)
+    message = (f"Farm dual: wait decided (loser ≤{sim.lose_max_cents}¢ & winner ≥{sim.win_min_cents}¢), "
+               f"buy loser @{sim.below_cents}¢ below ask, then winner @(99¢−fill) "
+               f"x{sim.contracts}.")
     ui.prev_move_known(state, prev_move, message)
 
 
@@ -388,8 +429,18 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
     next_prepared = False
     early_volume_asked = False
     last_volume_poll = 0.0
+    last_next_prepare = 0.0
     preopen_sampled = False
     saw_cancel = state.cancelled_time_left is not None
+    probe_next = sim.strategy == "preopen_dual"
+    NEXT_PREPARE_RETRY_SECONDS = 5.0
+    if probe_next:
+        # Subscribe + rest on the next market for the whole current window.
+        next_start, next_end = window_end, window_end + duration * 60
+        sim.begin_next_probe(next_start, next_end)
+        next_prepared = True
+        last_next_prepare = time.time()
+        threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
 
     while True:
         now = time.time()
@@ -397,6 +448,7 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
 
         if not next_prepared and remaining <= NEXT_WINDOW_SUBSCRIBE_SECONDS:
             next_prepared = True
+            last_next_prepare = now
             threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
 
         if not preopen_sampled and remaining <= PREOPEN_SAMPLE_SECONDS:
@@ -429,6 +481,17 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             state.stick_tag = stick.tag
             state.stick_summary = stick.summary()
             state.stick_unlocked = stick.unlocked
+        if probe_next:
+            next_id = ws.next_market()
+            if not next_id and now - last_next_prepare >= NEXT_PREPARE_RETRY_SECONDS:
+                # Slug/book often lag at window open — keep retrying so both@49 actually rest.
+                last_next_prepare = now
+                threading.Thread(
+                    target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True
+                ).start()
+            if next_id:
+                next_up, next_down = ws.asks(next_id)
+                sim.on_next_tick(next_up, next_down, remaining)
         sim.on_tick(now, up_ask, down_ask, btc or 0.0, ptb or 0.0)
         # Announce cancel as soon as it fires (all strats that use cancel_left_pct).
         if not saw_cancel and state.cancelled_time_left is not None:
@@ -455,6 +518,8 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             "book_age": ws.book_age(market_id),
             "next_ready": ws.next_ready(),
         }
+        if probe_next and hasattr(sim, "probe_status"):
+            socket_info["next_probe"] = sim.probe_status()
         ui.tick(state, up_ask, down_ask, ptb, btc, socket_info)
         time.sleep(TICK_SECONDS)
 
@@ -464,7 +529,10 @@ def parse_args():
     parser.add_argument("--coin", default="btc", help="Coin prefix used in the slug, e.g. btc, eth, bnb (default btc).")
     parser.add_argument("-d", "--duration", type=int, choices=SUPPORTED_DURATIONS, default=5,
                         help="Window length in minutes (default 5).")
-    parser.add_argument("--limit", type=int, default=30, help="Limit price in cents for both sides (default 30).")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Limit price in cents for both sides "
+                             "(default 49 for preopen_dual, 1 for gap_dual/farm_dual = ¢ below "
+                             "loser ask, else 30).")
     parser.add_argument("--contracts", type=int, default=8, help="Contracts per side (default 8).")
     parser.add_argument("--place-at", type=int, default=None, metavar="SECONDS_LEFT",
                         help="Place both limits when this many seconds are left (default: at window start).")
@@ -482,10 +550,18 @@ def parse_args():
     parser.add_argument("--watch-to-pct", type=float, default=40.0,
                         help="Leader: end of the watch period, in percent of the window (default 40: 2:00 into 5m).")
     parser.add_argument("--strategy",
-                        choices=("leader", "regime", "fav", "against", "combo", "dual", "scalp"), default=None,
+                        choices=("leader", "regime", "fav", "against", "combo", "dual",
+                                 "preopen_dual", "gap_dual", "farm_dual", "scalp"), default=None,
                         help="leader / regime / fav / against / combo: see prior docs. "
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
+                             "preopen_dual: rest both @--limit (default 49¢) on the *next* market "
+                             "from current window open; keep resting till window end (no cancel). "
+                             "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
+                             "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
+                             "for a 99¢ pair. "
+                             "farm_dual: wait decided (loser ≤--farm-lose & winner ≥--farm-win), "
+                             "buy loser @ ask−--limit then winner @(99¢−fill) for LP farm. "
                              "scalp: streak-fade — exact 2 same winners → buy other side ≤30¢; "
                              "TP bid≥90¢; Δ ≤$10/$20/$50; entry ≤150s/450s/900s; vel off; "
                              "skip not-broken until streak resets "
@@ -574,6 +650,12 @@ def parse_args():
     parser.add_argument("--dual-structure", default="", metavar="NAME",
                         help="Dual and scalp: only trade when PriceStructure equals this "
                              "(default empty = any / ungated to gather data; set mixed|up|down to gate).")
+    parser.add_argument("--gap-lose", type=int, default=40, metavar="CENTS",
+                        help="Gap dual: ask ≤ this means that side is losing properly (default 40).")
+    parser.add_argument("--farm-lose", type=int, default=10, metavar="CENTS",
+                        help="Farm dual: loser ask ≤ this (default 10).")
+    parser.add_argument("--farm-win", type=int, default=90, metavar="CENTS",
+                        help="Farm dual: winner ask ≥ this (default 90).")
 
     parser.add_argument("--scalp-streak", type=int, default=None, metavar="N",
                         help="Scalp: exact streak length to fade (buy other side). "
@@ -695,8 +777,6 @@ def main():
     feed_id = args.feed_id or CHAINLINK_FEED_IDS.get(coin)
     if not feed_id:
         raise SystemExit(f"No Chainlink feed id known for {coin!r}; pass --feed-id (run discover.py to find it).")
-    if not 1 <= args.limit <= 99:
-        raise SystemExit("--limit must be between 1 and 99 cents")
     if args.contracts <= 0:
         raise SystemExit("--contracts must be > 0")
     if args.place_at is not None and not 0 < args.place_at <= duration * 60:
@@ -713,6 +793,15 @@ def main():
     strategy = args.strategy or ("regime" if duration == 5 else "dual")
     if args.bare and strategy != "against":
         raise SystemExit("--bare requires --strategy against")
+    if args.limit is None:
+        if strategy == "preopen_dual":
+            args.limit = 49
+        elif strategy in ("gap_dual", "farm_dual"):
+            args.limit = 1
+        else:
+            args.limit = 30
+    if not 1 <= args.limit <= 99:
+        raise SystemExit("--limit must be between 1 and 99 cents")
     if not 1 <= args.fav_max <= 99:
         raise SystemExit("--fav-max must be between 1 and 99 cents")
     if args.dual_lookback < 1:
@@ -758,9 +847,12 @@ def main():
     if args.quiet_max_pct is None:
         args.quiet_max_pct = 0.0 if strategy == "dual" else round(DUAL_QUIET_MAX_PCT_5M * move_scale, 4)
     if args.cancel_left_pct is None:
-        args.cancel_left_pct = (
-            scalp_cancel_left_pct(duration) if strategy == "scalp" else 67.0
-        )
+        if strategy in ("preopen_dual", "gap_dual", "farm_dual"):
+            args.cancel_left_pct = 0.0
+        elif strategy == "scalp":
+            args.cancel_left_pct = scalp_cancel_left_pct(duration)
+        else:
+            args.cancel_left_pct = 67.0
     if args.enter_after < 0:
         raise SystemExit("--enter-after must be >= 0")
     if args.enter_after >= duration * 60:
@@ -886,7 +978,7 @@ def main():
         raise SystemExit("--watch-from-pct must be below --watch-to-pct, both between 0 and 100")
     if strategy == "against":
         trades_file = against_trades_path(coin, duration, args.against_filter)
-    elif strategy in ("leader", "fav", "combo", "scalp"):
+    elif strategy in ("leader", "fav", "combo", "scalp", "preopen_dual", "gap_dual", "farm_dual"):
         trades_file = f"{coin}-{duration}-predict-{strategy}-trades.csv"
     else:
         trades_file = dual_trades_file
@@ -928,6 +1020,31 @@ def main():
                       cheap_cents=args.cheap_ask, pair_cents=args.pair_cents,
                       strand_exit_seconds=args.strand_exit,
                       allow_balanced=True if args.cheap_ask == 0 else args.balanced_dual)
+    elif strategy == "preopen_dual":
+        pre_common = dict(common)
+        pre_common["stop_loss_seconds"] = 0
+        pre_common["cancel_left_pct"] = 0.0
+        pre_common["savior_left_pct"] = 0.0
+        sim = PreopenDualSim(*sim_args, **pre_common)
+    elif strategy == "gap_dual":
+        if not 1 <= args.gap_lose <= 49:
+            raise SystemExit("--gap-lose must be between 1 and 49")
+        gap_common = dict(common)
+        gap_common["stop_loss_seconds"] = 0
+        gap_common["cancel_left_pct"] = 0.0
+        gap_common["savior_left_pct"] = 0.0
+        sim = GapDualSim(*sim_args, **gap_common, lose_max_cents=args.gap_lose)
+    elif strategy == "farm_dual":
+        if not 1 <= args.farm_lose <= 49:
+            raise SystemExit("--farm-lose must be between 1 and 49")
+        if not 51 <= args.farm_win <= 99:
+            raise SystemExit("--farm-win must be between 51 and 99")
+        farm_common = dict(common)
+        farm_common["stop_loss_seconds"] = 0
+        farm_common["cancel_left_pct"] = 0.0
+        farm_common["savior_left_pct"] = 0.0
+        sim = FarmDualSim(*sim_args, **farm_common,
+                          lose_max_cents=args.farm_lose, win_min_cents=args.farm_win)
     elif strategy == "scalp":
         # Warm-up + gated entry window; no-fill cancel via --cancel-left-pct.
         scalp_common = dict(common)
