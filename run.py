@@ -689,12 +689,13 @@ def parse_args():
     parser.add_argument("--defend-delta", type=float, default=0.0, metavar="PCT",
                         help="Preopen cover: |BTC Δ| above this picks winner; 0 = any move, "
                              "else higher ask (default 0).")
-    parser.add_argument("--ladder-start-pct", type=float, default=40.0, metavar="PCT",
-                        help="Preopen: start ladder when this %% of window or less remains "
-                             "(default 40 = 120s left on 5m).")
+    parser.add_argument("--ladder-start-pct", type=float, default=80.0, metavar="PCT",
+                        help="Preopen: start ladder/cover window when this %% of window or less "
+                             "remains (default 80 = 240s left on 5m).")
     parser.add_argument("--face-cover-pct", type=float, default=10.0, metavar="PCT",
-                        help="Preopen: sized-cover winner when this %% or less remains "
-                             "(default 10 = 30s left on 5m).")
+                        help="Preopen: urgent sized-cover even if ask ≤ ladder top when this %% "
+                             "or less remains (default 10 = 30s left on 5m). "
+                             "Cover also fires earlier when ask > --ladder-top.")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
     parser.add_argument("--cover-cap", type=int, default=200, metavar="N",

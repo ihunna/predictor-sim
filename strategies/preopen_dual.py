@@ -4,11 +4,12 @@ Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
 3. **No** early 1−P reprice. One fill leaves the other at limit until the ladder.
-4. If still one-sided in the last 40% of the window (5m → ≤120s left): step the
-   open leg up the ladder (45→50→55→60) on a fixed interval (~30s on 5m).
-5. If still one-sided in the last 10% (5m → ≤30s left): buy **enough winner** at
-   ask that payout covers the held loser cost (``Q = ceil(cost / (1−ask))``),
-   capped by ``--cover-cap``. Too dear → skip (do not face×N). No sell.
+4. If still one-sided with ≤80% of the window left (5m → ≤240s left): step the
+   open leg up the ladder (45→50→55→60) on a fixed interval.
+5. Sized cover (``Q = ceil(cost / (1−ask))``, cap ``--cover-cap``) fires while in
+   that same window when the winner ask is **above** the ladder top (maker fill
+   unlikely) — or in the last ``--face-cover-pct`` (default 10%) even if ask is
+   still ≤ ladder top. Too dear → skip. No sell.
 6. When N+1 becomes current, keep those orders and probe N+2.
 """
 
@@ -25,7 +26,7 @@ class PreopenDualSim(BaseSim):
     start_mode = "dual"
 
     def __init__(self, *args, defend=True,
-                 ladder_start_pct=40.0, face_cover_pct=10.0, ladder_top_cents=60,
+                 ladder_start_pct=80.0, face_cover_pct=10.0, ladder_top_cents=60,
                  defend_delta_pct=0.0, cover_cap=200, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
@@ -33,9 +34,9 @@ class PreopenDualSim(BaseSim):
         kwargs.setdefault("max_prev_move_pct", 0.0)
         super().__init__(*args, **kwargs)
         self.defend = bool(defend)
-        # Ladder begins when this % of the window (or less) remains (40% → 120s on 5m).
-        self.ladder_start_pct = max(5.0, min(90.0, float(ladder_start_pct)))
-        # Sized winner cover when this % or less remains (10% → 30s on 5m).
+        # Ladder begins when this % of the window (or less) remains (80% → 240s on 5m).
+        self.ladder_start_pct = max(5.0, min(95.0, float(ladder_start_pct)))
+        # Urgent cover tail (cover even if ask ≤ ladder top); also ladder rung floor.
         self.face_cover_pct = max(1.0, min(self.ladder_start_pct - 1.0, float(face_cover_pct)))
         self.ladder_top_cents = max(self.limit_cents + 1, min(95, int(ladder_top_cents)))
         self.defend_delta_pct = max(0.0, float(defend_delta_pct))
@@ -88,8 +89,8 @@ class PreopenDualSim(BaseSim):
             if self.defend and rungs else ""
         )
         face = (
-            f"; ≤{self.face_cover_pct:.0f}% left: sized cover winner "
-            f"(cap {self.cover_cap})"
+            f"; cover when ask>{self.ladder_top_cents}¢ (or ≤{self.face_cover_pct:.0f}% left), "
+            f"cap {self.cover_cap}"
             if self.defend else "; defend off"
         )
         return (
@@ -296,7 +297,7 @@ class PreopenDualSim(BaseSim):
         """Winner from BTC Δ when decisive, else higher ask.
 
         Late books often empty the winner's asks (feed shows 0) while the loser
-        still prints 1¢ — use 1−loser as the lift price so face cover can fire.
+        still prints 1¢ — use 1−loser as the lift price so cover can evaluate.
         """
         move = state.btc_move_pct
         thr = self.defend_delta_pct
@@ -367,13 +368,14 @@ class PreopenDualSim(BaseSim):
         return int(math.ceil(held_cost / edge - 1e-12))
 
     def _maybe_face_cover(self, state, remaining, asks):
-        """Last 10%: still one-sided → sized-buy winner so payout covers held cost."""
+        """Sized-buy winner when ask is above ladder top (or urgent tail)."""
         if not self.defend or getattr(state, "preopen_defended", False):
             return
         if any(o.kind == "hedge" for o in state.orders):
             state.preopen_defended = True
             return
-        if remaining > self.face_cover_left_seconds() + 1e-9:
+        # Same window as ladder — do not wait until the last 10% (by then ask is ~99¢).
+        if remaining > self.ladder_start_left_seconds() + 1e-9:
             return
         pair = self._one_sided(state)
         if not pair:
@@ -387,9 +389,13 @@ class PreopenDualSim(BaseSim):
             return
         if win_side == held.side:
             return  # already holding winner — let it ride
+        win_c = int(round(win_ask * 100))
+        urgent = remaining <= self.face_cover_left_seconds() + 1e-9
+        # While ask is still ≤ ladder top, prefer maker ladder — unless urgent tail.
+        if win_c <= self.ladder_top_cents and not urgent:
+            return
         held_cost = held.fill_price * held.contracts
         qty = self._cover_qty(held_cost, win_ask)
-        win_c = int(round(win_ask * 100))
         if qty <= 0 or qty > self.cover_cap:
             state.action_reason = (
                 f"cover_too_dear_{win_side.lower()}_{win_c}c_need{qty}_"

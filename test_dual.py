@@ -898,31 +898,32 @@ def test_preopen_dual_only_one_side_no_early_reprice(tmp):
 
 
 def test_preopen_dual_ladder_steps_open_leg(tmp):
-    """≤120s left one-sided → ladder open leg 45→50→…; no early 1−P."""
+    """≤240s left (80%) one-sided → ladder open leg 45→50→…; no early 1−P."""
     sim = new_preopen_sim(tmp)
+    assert sim.ladder_start_pct == 80.0
     assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
-    assert abs(sim.ladder_step_interval() - 22.5) < 1e-9  # (120-30)/4
+    assert abs(sim.ladder_step_interval() - 52.5) < 1e-9  # (240-30)/4
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.38, 0.55, seconds_to_open=200)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     assert state.fill_type == "only_up"
-    # 150s left (>120): no ladder yet
-    sim.on_tick(next_start + 150, 0.70, 0.55)
+    # 250s left (>240): no ladder yet
+    sim.on_tick(next_start + 50, 0.55, 0.55)  # ask ≤ ladder top so no cover
     assert next(o for o in state.orders if o.side == "Down").price == 0.40
-    # 120s left: first rung 45
-    sim.on_tick(next_start + 180, 0.70, 0.55)
+    # 240s left: first rung 45
+    sim.on_tick(next_start + 60, 0.55, 0.55)
     assert next(o for o in state.orders if o.side == "Down").price == 0.45
     assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
-    # ~97.5s left (one more interval): 50
-    sim.on_tick(next_start + 180 + 23, 0.70, 0.55)
+    # +52.5s: next rung 50
+    sim.on_tick(next_start + 60 + 53, 0.55, 0.55)
     assert next(o for o in state.orders if o.side == "Down").price == 0.50
 
 
-def test_preopen_dual_sized_cover_breakeven(tmp):
-    """≤30s left still one-sided → buy Q=ceil(cost/(1−ask)) winner (not ×N)."""
-    sim = new_preopen_sim(tmp)  # 8 @ 40¢ → cost $3.20; ask 80¢ → Q=ceil(3.20/0.20)=16
+def test_preopen_dual_sized_cover_when_ask_above_ladder_top(tmp):
+    """In ladder window, winner ask > ladder top → sized cover now (not wait for 10%)."""
+    sim = new_preopen_sim(tmp)  # 8 @ 40¢ → cost $3.20; ask 80¢ → Q=16
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.55, 0.38, seconds_to_open=200)  # Down fills @40
@@ -930,13 +931,28 @@ def test_preopen_dual_sized_cover_breakeven(tmp):
                              now=next_start, decision_pending=False)
     assert state.fill_type == "only_down"
     ptb, btc_up = 100.0, 100.20
-    sim.on_tick(next_start + 275, 0.80, 0.20, btc=btc_up, ptb=ptb)  # 25s left
+    # 150s left (inside 70% window); 80¢ > 60¢ ladder top → cover
+    sim.on_tick(next_start + 150, 0.80, 0.20, btc=btc_up, ptb=ptb)
     assert state.preopen_defended
     hedge = next(o for o in state.orders if o.kind == "hedge")
     assert hedge.side == "Up" and hedge.contracts == 16 and hedge.filled
     assert state.action_reason.startswith("cover_up_80c_x16_")
     row = sim.settle(state, "Up", 100.0, 100.2, None)
-    assert float(row["pnl"]) >= -0.01  # break-even before tiny rounding/fees
+    assert float(row["pnl"]) >= -0.01
+
+
+def test_preopen_dual_no_cover_while_ask_within_ladder(tmp):
+    """Ask ≤ ladder top and not urgent → keep laddering, do not cover yet."""
+    sim = new_preopen_sim(tmp)
+    next_start, next_end = END, END + 300
+    sim.begin_next_probe(next_start, next_end)
+    sim.on_next_tick(0.55, 0.38, seconds_to_open=200)
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    ptb, btc_up = 100.0, 100.20
+    sim.on_tick(next_start + 100, 0.58, 0.42, btc=btc_up, ptb=ptb)  # 200s left, ask 58≤60
+    assert not getattr(state, "preopen_defended", False)
+    assert next(o for o in state.orders if o.side == "Up").price >= 0.40
 
 
 def test_preopen_dual_rest_fills_after_open(tmp):
@@ -2134,7 +2150,8 @@ def main():
             test_preopen_dual_both_fill_hold,
             test_preopen_dual_only_one_side_no_early_reprice,
             test_preopen_dual_ladder_steps_open_leg,
-            test_preopen_dual_sized_cover_breakeven,
+            test_preopen_dual_sized_cover_when_ask_above_ladder_top,
+            test_preopen_dual_no_cover_while_ask_within_ladder,
             test_preopen_dual_rest_fills_after_open,
             test_preopen_dual_handoff_and_next_probe,
             test_preopen_dual_mismatch_places_fallback_keeps_next_probe,

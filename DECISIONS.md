@@ -2,6 +2,13 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-01 — FIX: ladder/cover too late (live 10:00–10:45)
+
+Log: first ladder always `left120`; cover only in last 30s → by then ask ~99¢
+(`cover_too_dear_need2040` / face×N −$20). Sized cover was affordable for
+minutes earlier (e.g. 80¢ Q≈100). Defaults: **ladder/cover window 80%** left
+(240s on 5m); cover fires when ask **> ladder top** (or urgent last 10%).
+
 ## 2026-12-01 — IMPLEMENTED: late cover is sized (not face×N)
 
 Face×N at 99¢ locked ~full loser loss. Late cover now sizes
