@@ -2,6 +2,12 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-01 — FIX: face cover when winner ask is empty
+
+Live `08:30` 5m: ladder 40→60 worked; face cover never fired. Delta log showed
+Up ask empty from ~176s in (`@/1`) while BTC +0.3% Up / Down@1¢ — `_clear_winner`
+required ask>0 and returned None. Now lift at **1−loser** when winner book empty.
+
 ## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder + face-value cover
 
 Replaced early 1−P reprice and half-window sized cover with:

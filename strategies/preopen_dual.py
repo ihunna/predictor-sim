@@ -278,22 +278,37 @@ class PreopenDualSim(BaseSim):
             self._reset_probe()
         return state
 
+    @staticmethod
+    def _ask_or_complement(ask, other_ask):
+        """Tradeable price: real ask, else 1−other when the winner book is empty."""
+        if ask > 0:
+            return ask
+        if other_ask > 0:
+            return round(min(0.99, max(0.01, 1.0 - other_ask)), 4)
+        return 0.0
+
     def _clear_winner(self, state, up_ask, down_ask):
-        """Winner from BTC Δ when decisive, else higher ask. Requires ask > 0."""
+        """Winner from BTC Δ when decisive, else higher ask.
+
+        Late books often empty the winner's asks (feed shows 0) while the loser
+        still prints 1¢ — use 1−loser as the lift price so face cover can fire.
+        """
         move = state.btc_move_pct
         thr = self.defend_delta_pct
+        up_px = self._ask_or_complement(up_ask, down_ask)
+        down_px = self._ask_or_complement(down_ask, up_ask)
         if move is not None:
-            if move > thr + 1e-12 and up_ask > 0:
-                return "Up", up_ask
-            if move < -thr - 1e-12 and down_ask > 0:
-                return "Down", down_ask
-        if up_ask <= 0 or down_ask <= 0:
+            if move > thr + 1e-12 and up_px > 0:
+                return "Up", up_px
+            if move < -thr - 1e-12 and down_px > 0:
+                return "Down", down_px
+        if up_px <= 0 or down_px <= 0:
             return None
-        if abs(up_ask - down_ask) < 1e-9:
+        if abs(up_px - down_px) < 1e-9:
             return None
-        if up_ask > down_ask:
-            return "Up", up_ask
-        return "Down", down_ask
+        if up_px > down_px:
+            return "Up", up_px
+        return "Down", down_px
 
     def _one_sided(self, state):
         mains = [o for o in state.orders if o.kind == "main"]

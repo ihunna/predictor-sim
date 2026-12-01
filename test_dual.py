@@ -995,8 +995,8 @@ def test_preopen_dual_no_probe_places_fallback(tmp):
     assert len(state.orders) == 2
 
 
-def test_preopen_dual_no_face_cover_on_missing_ask(tmp):
-    """Face cover must not fire when winner ask is 0."""
+def test_preopen_dual_face_cover_empty_winner_ask_uses_complement(tmp):
+    """Live 08:30: Up ask went empty (@/1) — face cover lifts at 1−loser (99¢)."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
@@ -1004,7 +1004,24 @@ def test_preopen_dual_no_face_cover_on_missing_ask(tmp):
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     ptb, btc_up = 100.0, 100.20
-    sim.on_tick(next_start + 280, 0.0, 0.01, btc=btc_up, ptb=ptb)
+    sim.on_tick(next_start + 280, 0.0, 0.01, btc=btc_up, ptb=ptb)  # Up book empty
+    assert state.preopen_defended
+    hedge = next(o for o in state.orders if o.kind == "hedge")
+    assert hedge.side == "Up" and hedge.contracts == 8 and hedge.filled
+    assert abs(hedge.fill_price - 0.99) < 1e-9
+    assert state.action_reason.startswith("face_cover_up_99c_x8_")
+
+
+def test_preopen_dual_no_face_cover_when_both_asks_missing(tmp):
+    """No inventing a price if both books are empty."""
+    sim = new_preopen_sim(tmp)
+    next_start, next_end = END, END + 300
+    sim.begin_next_probe(next_start, next_end)
+    sim.on_next_tick(0.55, 0.38, seconds_to_open=100)
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    ptb, btc_up = 100.0, 100.20
+    sim.on_tick(next_start + 280, 0.0, 0.0, btc=btc_up, ptb=ptb)
     assert not getattr(state, "preopen_defended", False)
 
 
@@ -2122,7 +2139,8 @@ def main():
             test_preopen_dual_handoff_and_next_probe,
             test_preopen_dual_mismatch_places_fallback_keeps_next_probe,
             test_preopen_dual_no_probe_places_fallback,
-            test_preopen_dual_no_face_cover_on_missing_ask,
+            test_preopen_dual_face_cover_empty_winner_ask_uses_complement,
+            test_preopen_dual_no_face_cover_when_both_asks_missing,
             test_preopen_dual_maker_rebate_on_both_fill,
             test_gap_dual_places_on_proper_loser_dip,
             test_gap_dual_both_fill_settle_edge,
