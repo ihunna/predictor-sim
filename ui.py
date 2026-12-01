@@ -785,7 +785,7 @@ class Dashboard:
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
                     f"ladder≤{getattr(sim, 'ladder_start_pct', 80):.0f}% left →"
                     f"{getattr(sim, 'ladder_top_cents', 60)}¢ · "
-                    f"cover>ladder or ≤{getattr(sim, 'face_cover_pct', 10):.0f}% "
+                    f"cover≤{getattr(sim, 'face_cover_pct', 20):.0f}% left "
                     f"cap{getattr(sim, 'cover_cap', 200)}"
                 )
             else:

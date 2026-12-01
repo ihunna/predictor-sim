@@ -4,12 +4,10 @@ Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
 3. **No** early 1−P reprice. One fill leaves the other at limit until the ladder.
-4. If still one-sided with ≤80% of the window left (5m → ≤240s left): step the
-   open leg up the ladder (45→50→55→60) on a fixed interval.
-5. Sized cover (``Q = ceil(cost / (1−ask))``, cap ``--cover-cap``) fires while in
-   that same window when the winner ask is **above** the ladder top (maker fill
-   unlikely) — or in the last ``--face-cover-pct`` (default 10%) even if ask is
-   still ≤ ladder top. Too dear → skip. No sell.
+4. If still one-sided with ≤80% left (5m → ≤240s left): step the open leg up the
+   ladder (45→50→55→60) until cover time — do **not** cover during the ladder.
+5. From ≤20% left (5m → ≤60s left): sized cover
+   (``Q = ceil(cost / (1−ask))``, cap ``--cover-cap``). Too dear → skip. No sell.
 6. When N+1 becomes current, keep those orders and probe N+2.
 """
 
@@ -26,7 +24,7 @@ class PreopenDualSim(BaseSim):
     start_mode = "dual"
 
     def __init__(self, *args, defend=True,
-                 ladder_start_pct=80.0, face_cover_pct=10.0, ladder_top_cents=60,
+                 ladder_start_pct=80.0, face_cover_pct=20.0, ladder_top_cents=60,
                  defend_delta_pct=0.0, cover_cap=200, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
@@ -36,7 +34,7 @@ class PreopenDualSim(BaseSim):
         self.defend = bool(defend)
         # Ladder begins when this % of the window (or less) remains (80% → 240s on 5m).
         self.ladder_start_pct = max(5.0, min(95.0, float(ladder_start_pct)))
-        # Urgent cover tail (cover even if ask ≤ ladder top); also ladder rung floor.
+        # Sized cover only from this % left (20% → 60s on 5m); ladder runs until then.
         self.face_cover_pct = max(1.0, min(self.ladder_start_pct - 1.0, float(face_cover_pct)))
         self.ladder_top_cents = max(self.limit_cents + 1, min(95, int(ladder_top_cents)))
         self.defend_delta_pct = max(0.0, float(defend_delta_pct))
@@ -89,8 +87,7 @@ class PreopenDualSim(BaseSim):
             if self.defend and rungs else ""
         )
         face = (
-            f"; cover when ask>{self.ladder_top_cents}¢ (or ≤{self.face_cover_pct:.0f}% left), "
-            f"cap {self.cover_cap}"
+            f"; ≤{self.face_cover_pct:.0f}% left: sized cover (cap {self.cover_cap})"
             if self.defend else "; defend off"
         )
         return (
@@ -368,14 +365,14 @@ class PreopenDualSim(BaseSim):
         return int(math.ceil(held_cost / edge - 1e-12))
 
     def _maybe_face_cover(self, state, remaining, asks):
-        """Sized-buy winner when ask is above ladder top (or urgent tail)."""
+        """After the ladder window: sized-buy winner so payout covers held cost."""
         if not self.defend or getattr(state, "preopen_defended", False):
             return
         if any(o.kind == "hedge" for o in state.orders):
             state.preopen_defended = True
             return
-        # Same window as ladder — do not wait until the last 10% (by then ask is ~99¢).
-        if remaining > self.ladder_start_left_seconds() + 1e-9:
+        # Ladder first (80%→20% left); cover only from ~1m left on 5m.
+        if remaining > self.face_cover_left_seconds() + 1e-9:
             return
         pair = self._one_sided(state)
         if not pair:
@@ -390,10 +387,6 @@ class PreopenDualSim(BaseSim):
         if win_side == held.side:
             return  # already holding winner — let it ride
         win_c = int(round(win_ask * 100))
-        urgent = remaining <= self.face_cover_left_seconds() + 1e-9
-        # While ask is still ≤ ladder top, prefer maker ladder — unless urgent tail.
-        if win_c <= self.ladder_top_cents and not urgent:
-            return
         held_cost = held.fill_price * held.contracts
         qty = self._cover_qty(held_cost, win_ask)
         if qty <= 0 or qty > self.cover_cap:
