@@ -1920,6 +1920,43 @@ def test_stick_regime_classify_and_latch(tmp):
     assert action == "skip" and "stick_locked" in reason, (action, reason)
     assert state.stick_tag == "RETURN_CHOP"
 
+    # OTHER + locked → need exact-4 (streak 3 is not enough; streak 4 takes).
+    win2 = START
+    mild = []
+    px = open_px
+    for i in range(20):
+        ptb = px
+        px = open_px * (1 + 0.00025 * (i + 1))  # ~0.5% drift → OTHER
+        mild.append({"ts": day0 + i * 300, "ptb": ptb, "fp": px})
+    mild_reg = StickRegime()
+    for b in mild:
+        mild_reg.record(b["ts"], b["ptb"], b["fp"])
+    mm = mild_reg.refresh(now_ts=mild[-1]["ts"])
+    assert mm.tag in ("OTHER", "SOFT_STICK"), mm.tag
+    assert not mild_reg.unlocked
+
+    sim2 = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi",
+                       against_min_streak=2)
+    sim2.stick_regime = mild_reg
+    four_down = {win2 - 300: ["Down", False], win2 - 600: ["Down", False],
+                 win2 - 900: ["Down", False], win2 - 1200: ["Down", True],
+                 win2 - 1500: ["Up", True]}
+    three_only = {win2 - 300: ["Down", False], win2 - 600: ["Down", False],
+                  win2 - 900: ["Down", True], win2 - 1200: ["Up", True]}
+    sim2.history = dict(three_only)
+    state2 = sim2.start_window(win2, win2 + 300, "s", "1", now=win2, decision_pending=True)
+    sim2.moves = {win2 - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
+    action2, reason2 = sim2.regime_decision(win2, None, -0.05)
+    assert action2 == "skip" and reason2.startswith("streak_3_"), (action2, reason2)
+    assert state2.against_need_streak == 4
+
+    sim2.history = dict(four_down)
+    state3 = sim2.start_window(win2, win2 + 300, "s", "1", now=win2, decision_pending=True)
+    sim2.moves = {win2 - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
+    action3, reason3 = sim2.regime_decision(win2, None, -0.05)
+    assert action3 == "against" and "need_4" in reason3, (action3, reason3)
+    assert state3.against_need_streak == 4 and state3.bet_side == "Up"
+
 
 def test_volume_usd_from_stats_endpoint():
     """Market.stats is often null; volume lives on /v1/markets/{id}/stats."""

@@ -15,9 +15,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 
-# Thresholds validated on live MAIN (5m): EOD HARD_STICK WR~80%.
+# HARD unlock = real dump/bull, not a mild drift.
+# Live-matched MAIN (struct_rsi exact-2, stick latch, flat 55¢): hard_net sweep
+#   1.5% n=173 WR62% +$103 · 2.5% n=114 WR66% +$98 · 4% n=55 WR69% +$62 (best EV)
+#   5%+ too thin. 1.5% was unlocking chop-grade days.
 MIN_BARS = 8
-HARD_NET = 1.5
+HARD_NET = 4.0
 HARD_EFF = 0.10
 HARD_GIVEBACK = 0.40
 HARD_STICK_MIN = 0.70
@@ -100,7 +103,7 @@ def day_bars_metrics(bars: list[dict], up_to_ts: int | None = None) -> StickMetr
     side = 1 if last >= o else -1
     look = max(STICK_BARS_FLOOR, len(xs) // 5)
     last_n = xs[-look:]
-    stick = sum(1 for x in last_n if (1 if x["fp"] >= o else -1) == side) / len(last_n)
+    stick = min(1.0, sum(1 for x in last_n if (1 if x["fp"] >= o else -1) == side) / len(last_n))
     max_up = max((x["fp"] - o) / o * 100 for x in xs)
     max_dn = min((x["fp"] - o) / o * 100 for x in xs)
     max_exc = max(abs(max_up), abs(max_dn))

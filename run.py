@@ -508,6 +508,16 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             state.stick_tag = stick.tag
             state.stick_summary = stick.summary()
             state.stick_unlocked = stick.unlocked
+            # MAIN UI: show which exact-N is armed right now.
+            if getattr(sim, "strategy", "") == "against" and getattr(sim, "against_filter", "") == "struct_rsi":
+                from stick_regime import MIN_BARS
+                from strategies.against import AGAINST_OTHER_STREAK
+                if stick.bars < MIN_BARS or stick.unlocked:
+                    state.against_need_streak = sim.against_min_streak
+                elif stick.tag == "RETURN_CHOP":
+                    state.against_need_streak = 0
+                else:
+                    state.against_need_streak = AGAINST_OTHER_STREAK
         if probe_next:
             next_id = ws.next_market()
             if not next_id and now - last_next_prepare >= NEXT_PREPARE_RETRY_SECONDS:

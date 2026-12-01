@@ -414,6 +414,10 @@ class Dashboard:
             if sim.strategy == "against":
                 struct_line.append("   streak ", style="dim")
                 struct_line.append(state.streak_before or "unknown", style="bold")
+                need = getattr(state, "against_need_streak", 0) or 0
+                if getattr(sim, "against_filter", "") == "struct_rsi" and need:
+                    struct_line.append("   need ", style="dim")
+                    struct_line.append(f"exact-{need}", style="bold cyan")
             struct_line.append("   move ", style="dim")
             if state.move_vs_avg is not None:
                 struct_line.append(f"{state.move_vs_avg:.2f}× avg", style="bold")
@@ -760,7 +764,10 @@ class Dashboard:
                 skip = (f"against[{filt}]: exactly {sim.against_min_streak} against structure only "
                         f"(no RSI gate){vs_avg} → other side · {tp}")
             else:
-                skip = (f"against[{filt}]: exactly {sim.against_min_streak} against structure + RSI agree"
+                need = getattr(state, "against_need_streak", 0) if state is not None else 0
+                need_bit = (f"need exact-{need}" if need else "chop skip")
+                skip = (f"against[{filt}]: HARD exact-{sim.against_min_streak} / "
+                        f"OTHER exact-4 ({need_bit}) + structure + RSI agree"
                         f" (up>{sim.rsi_agree_up:g}/down<{sim.rsi_agree_down:g}){vs_avg} → other side · {tp}")
             skip += _struct_rsi_now()
             if state is not None and state.action:

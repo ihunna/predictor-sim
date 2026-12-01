@@ -509,6 +509,8 @@ class WindowState:
     stick_tag: str = ""
     stick_summary: str = ""
     stick_unlocked: bool = False
+    # MAIN adaptive exact-N: 2 while HARD-unlocked, 4 in OTHER/SOFT, 0 if chop-locked.
+    against_need_streak: int = 0
     # Savior exit (one-sided holds): locked once when remaining first hits savior arm.
     savior_cut_cents: int | None = None
     savior_reason: str = ""

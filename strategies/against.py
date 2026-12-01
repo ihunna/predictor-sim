@@ -26,6 +26,8 @@ from .combo import ComboSim
 RSI_AGREE_UP = 55
 RSI_AGREE_DOWN = 45
 AGAINST_FILTERS = ("struct_rsi", "struct", "bare", "rsi")
+# MAIN: exact-N while HARD-unlocked; exact-OTHER_STREAK in OTHER/SOFT while locked.
+AGAINST_OTHER_STREAK = 4
 
 
 def against_trades_path(coin, duration, against_filter):
@@ -70,15 +72,48 @@ class AgainstSim(ComboSim):
         else:
             gate = (f"against the price structure (non-trending side) with RSI agreeing "
                     f"(up>{self.rsi_agree_up:g} / down<{self.rsi_agree_down:g}); "
-                    f"UTC-day HARD_STICK unlock / RETURN_CHOP re-lock")
+                    f"HARD unlock → exact-{self.against_min_streak}, "
+                    f"OTHER/SOFT locked → exact-{AGAINST_OTHER_STREAK}, RETURN_CHOP → skip")
             skip = "trending-side streak / mixed / unknown / RSI mid or disagree / stick-locked"
+        streak_bit = (
+            f"exact-{self.against_min_streak} (HARD) / exact-{AGAINST_OTHER_STREAK} (OTHER)"
+            if self.against_filter == "struct_rsi"
+            else f"exactly {self.against_min_streak}"
+        )
         return (
-            f"Against [{self.against_filter}]: at exactly {self.against_min_streak} same winners in a row "
+            f"Against [{self.against_filter}]: {streak_bit} same winners in a row "
             f"{gate}{vs_avg}, buy {self.contracts} of the other side when ask ≤{self.against_max_cents}¢ "
             f"(recheck until {self.cancel_left_pct:g}% left, then skip); "
             f"{skip} → skip; a streak that keeps going is not bet again until it breaks; "
             f"{self._take_profit_text()}; {self._savior_text()} | {capital}"
         )
+
+    def _main_need_streak(self, window_start, state, here):
+        """MAIN stick latch → required exact-N. Returns (need, stick, lock_skip_reason|None)."""
+        stick = self.refresh_stick(now_ts=window_start)
+        if here and stick is not None:
+            state.stick_tag = stick.tag
+            state.stick_summary = stick.summary()
+            state.stick_unlocked = stick.unlocked
+        need = self.against_min_streak
+        if stick is None or stick.bars < MIN_BARS:
+            if here:
+                state.against_need_streak = need
+            return need, stick, None
+        if stick.unlocked:
+            need = self.against_min_streak  # HARD latch: exact-2
+            if here:
+                state.against_need_streak = need
+            return need, stick, None
+        if stick.tag == "RETURN_CHOP":
+            if here:
+                state.against_need_streak = 0
+            return None, stick, "stick_locked"
+        # OTHER / SOFT_STICK (and any non-chop locked tag): exact-4
+        need = AGAINST_OTHER_STREAK
+        if here:
+            state.against_need_streak = need
+        return need, stick, None
 
     def _take_profit_text(self):
         if self.take_profit_cents <= 0 or not self.take_profit_all:
@@ -109,9 +144,20 @@ class AgainstSim(ComboSim):
         if streak is None:
             return "skip", "streak_unknown"
         n, side = streak
-        if side == "Tie" or n < self.against_min_streak:
+
+        # MAIN: HARD unlock → exact against_min_streak; OTHER/SOFT locked → exact-4; chop → lock.
+        need = self.against_min_streak
+        stick = None
+        lock_skip = None
+        if self.against_filter == "struct_rsi":
+            need, stick, lock_skip = self._main_need_streak(window_start, state, here)
+            if lock_skip:
+                tag = (stick.tag if stick else "OTHER").lower()
+                return "skip", f"filter_{self.against_filter}_streak_{n}_{side.lower()}_stick_{tag}_{lock_skip}"
+
+        if side == "Tie" or n < need:
             return "skip", f"streak_{n}_{side.lower()}"
-        if n > self.against_min_streak:
+        if n > need:
             return "skip", f"streak_{n}_{side.lower()}_not_broken"
         if prev_move_pct is None:
             return "skip", "prev_move_unknown"
@@ -182,23 +228,15 @@ class AgainstSim(ComboSim):
                     return "skip", f"{reason}_rsi_disagree"
                 else:
                     return "skip", f"{reason}_rsi_mid"
-            # MAIN only: require HARD_STICK unlock latch (RETURN_CHOP re-locks).
-            # Thin day (< MIN_BARS) → no gate / no tag (do not invent a lock).
-            stick = self.refresh_stick(now_ts=window_start)
-            if here and stick is not None:
-                state.stick_tag = stick.tag
-                state.stick_summary = stick.summary()
-                state.stick_unlocked = stick.unlocked
             if stick is not None and stick.bars >= MIN_BARS:
-                reason += f"_stick_{stick.tag.lower()}"
-                if not self.stick_regime.allow_against_main():
-                    return "skip", f"{reason}_stick_locked"
+                reason += f"_stick_{stick.tag.lower()}_need_{need}"
         take_profit = self.take_profit_cents > 0 and self.take_profit_all
         if take_profit:
             reason += f"_tp_{self.take_profit_cents}c"
         if here:
             state.bet_side = bet
             state.take_profit = self.take_profit_cents / 100 if take_profit else 0.0
+            state.against_need_streak = need
         return "against", reason
 
     def start_window(self, window_start, window_end, slug, market_id, now=None, skip_reason=None,
