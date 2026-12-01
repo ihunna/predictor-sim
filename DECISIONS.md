@@ -2,6 +2,14 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-01 — FIX: preopen empty windows (probe mismatch → never_placed)
+
+Not cancelled. Live `preopen_none` rows were `preopen_probe_mismatch_*` /
+`never_placed`: loop re-entry after handoff left probe on **next** window, so
+current got no limits. Fix: on missed handoff, **rest both @limit on current**
+(`preopen_open_fallback`); if probe is already ahead, **keep** it. `run_window`
+resumes the same window after a loop error instead of calling `start_window` again.
+
 ## 2026-12-01 — IMPLEMENTED: preopen cover only from half-window
 
 One-sided cover waits until **half the window** (`--defend-max-left-pct` default

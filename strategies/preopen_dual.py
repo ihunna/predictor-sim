@@ -11,6 +11,7 @@ Correct flow:
 """
 
 import math
+import time
 
 from sim import BaseSim, Order
 
@@ -283,6 +284,16 @@ class PreopenDualSim(BaseSim):
                 state.lowest_down_time_left = duration + self._probe_lowest_down_tl
         return self._fill_reason({o.side for o in state.orders if o.filled})
 
+    def _place_open_limits(self, state, remaining):
+        """Rest both @limit on the *current* window (fallback when preopen handoff missed)."""
+        remaining = max(1.0, float(remaining))
+        state.orders = [
+            Order("Up", "main", self.limit, self.contracts, remaining, fresh=False),
+            Order("Down", "main", self.limit, self.contracts, remaining, fresh=False),
+        ]
+        state.placed_time_left = remaining
+        state.note("preopen_open_fallback")
+
     def start_window(self, window_start, window_end, slug, market_id, now=None, skip_reason=None,
                      decision_pending=False):
         state = super().start_window(
@@ -290,7 +301,15 @@ class PreopenDualSim(BaseSim):
             skip_reason=skip_reason, decision_pending=decision_pending,
         )
         duration = window_end - window_start
+        now = time.time() if now is None else now
+        remaining = max(0.0, window_end - now)
         matched = self._probe_start == int(window_start) and self._probe_placed
+        # Probe already aimed at a *later* window (re-entered this window after handoff, or
+        # skipped ahead). Keep it so the next market does not lose its resting limits.
+        keep_probe = (
+            self._probe_start is not None
+            and int(self._probe_start) > int(window_start)
+        )
 
         if matched and state.trading:
             reason = self._apply_probe_to_state(state, duration)
@@ -299,8 +318,8 @@ class PreopenDualSim(BaseSim):
             reason = self._fill_reason({o.side for o in self._probe_orders if o.filled})
             state.notes.append("preopen_probe_dropped_not_trading")
             state.notes.append(reason)
+            keep_probe = False
         else:
-            reason = "preopen_none"
             if self._probe_start is None:
                 state.notes.append("no_preopen_probe")
             elif self._probe_start != int(window_start):
@@ -309,13 +328,21 @@ class PreopenDualSim(BaseSim):
                 )
             elif not self._probe_placed:
                 state.notes.append("preopen_probe_not_placed")
+            # Not cancelled — handoff missed. Still rest both @limit on this window.
+            if state.trading and remaining > 0:
+                self._place_open_limits(state, remaining)
+                reason = self._fill_reason({o.side for o in state.orders if o.filled})
+            else:
+                reason = "preopen_none"
 
         state.action = "preopen_dual"
         state.action_reason = reason
         state.notes.append(reason)
 
-        # Clear probe so run.py can begin the *new* next window immediately after.
-        self._reset_probe()
+        # Clear probe so run.py can begin the *new* next window — unless it is already
+        # probing a later window (keep those limits).
+        if not keep_probe:
+            self._reset_probe()
         return state
 
     def _clear_winner(self, state, up_ask, down_ask):

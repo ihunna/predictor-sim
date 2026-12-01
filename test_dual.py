@@ -1014,6 +1014,43 @@ def test_preopen_dual_handoff_and_next_probe(tmp):
     assert state.fill_type == "both"
 
 
+def test_preopen_dual_mismatch_places_fallback_keeps_next_probe(tmp):
+    """Re-enter window while probe already on next: still rest both now; keep next probe."""
+    sim = new_preopen_sim(tmp)
+    w1, w1_end = END, END + 300
+    w2, w2_end = w1_end, w1_end + 300
+    # Simulate: already handed off w1 and probing w2, then start_window(w1) again
+    sim.begin_next_probe(w2, w2_end)
+    sim.on_next_tick(0.50, 0.50, seconds_to_open=280)
+    assert sim.probe_status()["window_start"] == w2
+    assert sim.probe_status()["placed"]
+    state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "9",
+                             now=w1 + 5, decision_pending=False)
+    assert state.trading
+    assert len(state.orders) == 2
+    assert all(o.kind == "main" and not o.filled for o in state.orders)
+    assert "preopen_open_fallback" in state.notes
+    assert "preopen_probe_mismatch_" in "".join(state.notes)
+    # Next probe must survive (not wiped by the mismatch start)
+    status = sim.probe_status()
+    assert status["window_start"] == w2
+    assert status["placed"]
+    sim.begin_next_probe(w2, w2_end)  # run.py idempotent keep
+    assert sim.probe_status()["placed"]
+
+
+def test_preopen_dual_no_probe_places_fallback(tmp):
+    """First window / no prior probe: still rest both @limit on open."""
+    sim = new_preopen_sim(tmp)
+    w1, w1_end = END, END + 300
+    state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "1",
+                             now=w1, decision_pending=False)
+    assert "no_preopen_probe" in state.notes
+    assert "preopen_open_fallback" in state.notes
+    assert len(state.orders) == 2
+    assert state.placed_time_left is not None
+
+
 def test_preopen_dual_defend_waits_until_half(tmp):
     """One-sided cover only from halfway (default max-left 50%)."""
     sim = new_preopen_sim(tmp)
@@ -2192,6 +2229,8 @@ def main():
             test_preopen_dual_second_leg_fills_in_window,
             test_preopen_dual_maker_after_place,
             test_preopen_dual_handoff_and_next_probe,
+            test_preopen_dual_mismatch_places_fallback_keeps_next_probe,
+            test_preopen_dual_no_probe_places_fallback,
             test_preopen_dual_defend_waits_until_half,
             test_preopen_dual_defend_covers_clear_winner,
             test_preopen_dual_defend_no_sell_when_too_dear,

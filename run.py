@@ -410,37 +410,64 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
         atr_cache.refresh()
         sim.atr_6h = atr_cache.atr
         sim.atr_24h = atr_cache.atr  # back-compat for UI
-    skip_reason = "no_ptb" if price_to_beat <= 0 else None
-    state = sim.start_window(window_start, window_end, slug, market_id, skip_reason=skip_reason,
-                             decision_pending=skip_reason is None)
-    state.preopen_asks = preopen_asks.pop(window_start, None)
-    threading.Thread(target=load_fees, args=(state,), daemon=True).start()
-    if skip_reason == "no_ptb":
-        skip_message = "No Price to Beat given: logging this window without trading."
-    elif not state.trading:
-        skip_message = f"Joined {int(time.time() - window_start)}s late: logging this window without trading."
-    else:
-        skip_message = None
-    ui.window_started(state, title, slug, market_id, price_to_beat, None, skip_message)
-    if state.reload:
-        ui.event(f"[reload] Balance too low for both orders: reloaded +${state.reload:.2f} to ${sim.capital:.2f} "
-                 f"(${sim.reloaded_total:.2f} reloaded in total)")
-    threading.Thread(target=decide_window, args=(ui, ws, sim, state, coin, duration, feed_id), daemon=True).start()
-    next_prepared = False
-    early_volume_asked = False
-    last_volume_poll = 0.0
-    last_next_prepare = 0.0
-    preopen_sampled = False
-    saw_cancel = state.cancelled_time_left is not None
-    probe_next = sim.strategy == "preopen_dual"
-    NEXT_PREPARE_RETRY_SECONDS = 5.0
-    if probe_next:
-        # Subscribe + rest on the next market for the whole current window.
-        next_start, next_end = window_end, window_end + duration * 60
-        sim.begin_next_probe(next_start, next_end)
-        next_prepared = True
+
+    # Same window already open (e.g. loop error mid-window): resume ticks — do not
+    # start_window again (that desyncs preopen probe → never_placed empty windows).
+    resume = (
+        sim.current is not None
+        and getattr(sim.current, "window_start", None) == window_start
+        and getattr(sim.current, "window_end", None) == window_end
+        and time.time() < window_end
+    )
+    if resume:
+        state = sim.current
+        ui.event(f"[resume] {hhmm(window_start)} continuing same window after loop restart")
+        next_prepared = sim.strategy == "preopen_dual" and getattr(sim, "_probe_start", None) == window_end
+        early_volume_asked = False
+        last_volume_poll = 0.0
         last_next_prepare = time.time()
-        threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
+        preopen_sampled = window_start in preopen_asks or window_end in preopen_asks
+        saw_cancel = state.cancelled_time_left is not None
+        probe_next = sim.strategy == "preopen_dual"
+        NEXT_PREPARE_RETRY_SECONDS = 5.0
+        if probe_next and not next_prepared:
+            sim.begin_next_probe(window_end, window_end + duration * 60)
+            next_prepared = True
+            threading.Thread(
+                target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True
+            ).start()
+    else:
+        skip_reason = "no_ptb" if price_to_beat <= 0 else None
+        state = sim.start_window(window_start, window_end, slug, market_id, skip_reason=skip_reason,
+                                 decision_pending=skip_reason is None)
+        state.preopen_asks = preopen_asks.pop(window_start, None)
+        threading.Thread(target=load_fees, args=(state,), daemon=True).start()
+        if skip_reason == "no_ptb":
+            skip_message = "No Price to Beat given: logging this window without trading."
+        elif not state.trading:
+            skip_message = f"Joined {int(time.time() - window_start)}s late: logging this window without trading."
+        else:
+            skip_message = None
+        ui.window_started(state, title, slug, market_id, price_to_beat, None, skip_message)
+        if state.reload:
+            ui.event(f"[reload] Balance too low for both orders: reloaded +${state.reload:.2f} to ${sim.capital:.2f} "
+                     f"(${sim.reloaded_total:.2f} reloaded in total)")
+        threading.Thread(target=decide_window, args=(ui, ws, sim, state, coin, duration, feed_id), daemon=True).start()
+        next_prepared = False
+        early_volume_asked = False
+        last_volume_poll = 0.0
+        last_next_prepare = 0.0
+        preopen_sampled = False
+        saw_cancel = state.cancelled_time_left is not None
+        probe_next = sim.strategy == "preopen_dual"
+        NEXT_PREPARE_RETRY_SECONDS = 5.0
+        if probe_next:
+            # Subscribe + rest on the next market for the whole current window.
+            next_start, next_end = window_end, window_end + duration * 60
+            sim.begin_next_probe(next_start, next_end)
+            next_prepared = True
+            last_next_prepare = time.time()
+            threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
 
     while True:
         now = time.time()
