@@ -882,46 +882,51 @@ def test_preopen_dual_both_fill_hold(tmp):
 
 
 def test_preopen_dual_only_one_side_no_early_reprice(tmp):
-    """One side fills @40 → other stays @40 (no 1−P jump)."""
+    """One side fills @40 → other ladders (no 1−P jump to 1−P)."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.38, 0.55, seconds_to_open=250)
     down = next(o for o in sim._probe_orders if o.side == "Down")
-    assert not down.filled and abs(down.price - 0.40) < 1e-9
+    # Same tick as fill: first ladder rung is immediate during preopen
+    assert not down.filled and abs(down.price - 0.45) < 1e-9
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
     assert state.fill_type == "only_up"
-    assert next(o for o in state.orders if o.side == "Down").price == 0.40
-    # Early in window: still no ladder
-    sim.on_tick(next_start + 10, 0.60, 0.55)
-    assert next(o for o in state.orders if o.side == "Down").price == 0.40
+    # Handed-off open leg keeps laddered price (not 1−P)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.45
 
 
 def test_preopen_dual_ladder_steps_open_leg(tmp):
-    """≤280s left (~93.3% / 20s into 5m) one-sided → ladder 45→…; no cover ever."""
+    """One-sided → first rung immediate, then +10s per rung; no cover ever."""
     sim = new_preopen_sim(tmp)
-    assert abs(sim.ladder_start_pct - 100.0 * (1.0 - 20.0 / 300.0)) < 1e-9
-    assert abs(sim.ladder_start_left_seconds() - 280.0) < 1e-9
+    assert abs(sim.ladder_step_seconds - 10.0) < 1e-9
     assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
-    assert abs(sim.ladder_step_interval() - 68.75) < 1e-9  # (280-5)/4
+    assert abs(sim.ladder_step_interval() - 10.0) < 1e-9
     next_start, next_end = END, END + 300
+    # Fill after open (not preopen) so the ladder clock is easy to assert.
     sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.38, 0.55, seconds_to_open=200)
+    sim.on_next_tick(0.55, 0.55, seconds_to_open=200)  # neither fills
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
-    assert state.fill_type == "only_up"
-    # 290s left (>280): no ladder yet
-    sim.on_tick(next_start + 10, 0.80, 0.55)
-    assert next(o for o in state.orders if o.side == "Down").price == 0.40
-    # 280s left (20s after open): first rung 45
-    sim.on_tick(next_start + 20, 0.80, 0.55)
-    assert next(o for o in state.orders if o.side == "Down").price == 0.45
+    assert state.fill_type == "none"
+    # Up fills @40; Down ladders to 45 same tick
+    sim.on_tick(next_start + 30, 0.40, 0.70)
+    down = next(o for o in state.orders if o.side == "Down")
+    assert state.contracts("Up") == 8 and not down.filled
+    assert abs(down.price - 0.45) < 1e-9
     assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
-    # late window: still laddering (ask stays above limit so no fill), never hedge/cover
+    # +10s → 50; +20s → 55; +30s → 60
+    sim.on_tick(next_start + 40, 0.80, 0.70)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.50
+    sim.on_tick(next_start + 50, 0.80, 0.70)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.55
+    sim.on_tick(next_start + 60, 0.80, 0.70)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.60
+    # late window: still at top, never hedge/cover
     sim.on_tick(next_start + 250, 0.80, 0.70)
     assert not any(o.kind == "hedge" for o in state.orders)
     down = next(o for o in state.orders if o.side == "Down")
-    assert not down.filled and down.price >= 0.50
+    assert not down.filled and abs(down.price - 0.60) < 1e-9
 
 
 def test_preopen_dual_no_cover_late(tmp):
@@ -964,11 +969,12 @@ def test_preopen_dual_handoff_and_next_probe(tmp):
     state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "2",
                              now=w1, decision_pending=False)
     assert state.fill_type == "only_down"
-    assert next(o for o in state.orders if o.side == "Up").price == 0.40  # no 1−P
+    # Open leg already on first ladder rung from the fill tick (not 1−P)
+    assert next(o for o in state.orders if o.side == "Up").price == 0.45
     sim.begin_next_probe(w2, w2_end)
     sim.on_next_tick(0.50, 0.50, seconds_to_open=300)
     assert sim.probe_status()["window_start"] == w2
-    sim.on_tick(w1 + 30, 0.40, 0.60)  # Up can still fill at 40
+    sim.on_tick(w1 + 30, 0.40, 0.60)  # Up fills at laddered 45 (ask 40≤45)
     assert state.fill_type == "both"
     sim.on_next_tick(0.40, 0.40, seconds_to_open=100)
     assert sim.probe_status()["summary"] == "preopen_both"

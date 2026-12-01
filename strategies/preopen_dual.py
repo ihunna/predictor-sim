@@ -3,10 +3,9 @@
 Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
-3. **No** early 1−P reprice. One fill leaves the other at limit until the ladder.
-4. If still one-sided with ≤~93.3% left (5m → ≤280s left = 20s after open,
-   scaled): step the open leg up the ladder (45→50→55→60) until fill or window
-   end. **No** late cover / sized buy.
+3. **No** early 1−P reprice. As soon as one side fills, ladder the open leg
+   45→50→55→60 every ``ladder_step_seconds`` (default **10s**) until fill or end.
+4. **No** late cover / sized buy.
 5. When N+1 becomes current, keep those orders and probe N+2.
 """
 
@@ -22,21 +21,19 @@ class PreopenDualSim(BaseSim):
     start_mode = "dual"
 
     def __init__(self, *args, defend=True,
-                 ladder_start_pct=100.0 * (1.0 - 20.0 / 300.0),  # ~93.3%: 20s into 5m
-                 ladder_top_cents=60, **kwargs):
+                 ladder_step_seconds=10.0, ladder_top_cents=60, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
-        # Drop obsolete cover kwargs from older CLIs.
+        # Drop obsolete kwargs from older CLIs.
         kwargs.pop("face_cover_pct", None)
         kwargs.pop("cover_cap", None)
         kwargs.pop("defend_delta_pct", None)
+        kwargs.pop("ladder_start_pct", None)
         super().__init__(*args, **kwargs)
         self.defend = bool(defend)
-        # Ladder begins when this % of the window (or less) remains
-        # (default ~93.3% → 20s after open on 5m; 60s on 15m; 240s on 60m).
-        self.ladder_start_pct = max(5.0, min(99.0, float(ladder_start_pct)))
+        self.ladder_step_seconds = max(1.0, float(ladder_step_seconds))
         self.ladder_top_cents = max(self.limit_cents + 1, min(95, int(ladder_top_cents)))
         self._reset_probe()
 
@@ -61,16 +58,8 @@ class PreopenDualSim(BaseSim):
             rungs.append(round(cents / 100.0, 4))
         return rungs
 
-    def ladder_start_left_seconds(self):
-        return self.duration * 60 * self.ladder_start_pct / 100.0
-
     def ladder_step_interval(self):
-        """Spread rungs from ladder start down to ~5s left."""
-        rungs = self.ladder_rungs()
-        if not rungs:
-            return 30.0
-        window = max(5.0, self.ladder_start_left_seconds() - 5.0)
-        return max(5.0, window / len(rungs))
+        return self.ladder_step_seconds
 
     def summarize(self):
         rebate = (
@@ -79,8 +68,8 @@ class PreopenDualSim(BaseSim):
         )
         rungs = [f"{int(r * 100)}" for r in self.ladder_rungs()]
         ladder = (
-            f"; one-sided ≤{self.ladder_start_pct:.0f}% left: ladder open "
-            f"{'→'.join(rungs)}¢ ~{self.ladder_step_interval():.0f}s/step; no cover"
+            f"; one-sided: ladder open {'→'.join(rungs)}¢ immediately, "
+            f"then every {self.ladder_step_seconds:.0f}s; no cover"
             if self.defend and rungs else "; ladder off"
         )
         return (
@@ -125,6 +114,9 @@ class PreopenDualSim(BaseSim):
             self._probe_down_at_place = down_ask
 
         asks = {"Up": up_ask, "Down": down_ask}
+        for order in self._probe_orders:
+            order.check(seconds_to_open, asks[order.side])
+        self._maybe_ladder_orders(self._probe_orders, seconds_to_open, asks, note_fn=None)
         for order in self._probe_orders:
             order.check(seconds_to_open, asks[order.side])
 
@@ -272,47 +264,59 @@ class PreopenDualSim(BaseSim):
             self._reset_probe()
         return state
 
-    def _one_sided(self, state):
-        mains = [o for o in state.orders if o.kind == "main"]
+    def _one_sided_orders(self, orders):
+        mains = [o for o in orders if o.kind == "main"]
         filled = [o for o in mains if o.filled]
         open_mains = [o for o in mains if not o.filled]
         if len(filled) != 1 or len(open_mains) != 1:
             return None
         return filled[0], open_mains[0]
 
-    def _maybe_ladder(self, state, remaining, asks):
-        """Step the open main up the ladder while one-sided (until fill or window end)."""
-        if not self.defend:
-            return
+    def _one_sided(self, state):
+        return self._one_sided_orders(state.orders)
+
+    def _maybe_ladder_orders(self, orders, remaining, asks, note_fn=None):
+        """Step the open main up the ladder while one-sided (from fill, every step_seconds)."""
+        if not self.defend or remaining <= 0:
+            return None
         rungs = self.ladder_rungs()
         if not rungs:
-            return
-        start_left = self.ladder_start_left_seconds()
-        if remaining > start_left + 1e-9 or remaining <= 0:
-            return
-        pair = self._one_sided(state)
+            return None
+        pair = self._one_sided_orders(orders)
         if not pair:
-            return
+            return None
         held, open_main = pair
+        if held.fill_time_left is None:
+            return None
         interval = self.ladder_step_interval()
-        elapsed = start_left - remaining
+        # Elapsed since fill: works for preopen (sto stamps) and after handoff
+        # (fill_left rewritten to duration+sto, remaining counts down the window).
+        elapsed = max(0.0, float(held.fill_time_left) - float(remaining))
         step = min(len(rungs) - 1, max(0, int(elapsed / interval)))
         target = rungs[step]
         if open_main.price + 1e-9 >= target:
-            return
+            return None
         old_c = int(round(open_main.price * 100))
         new_c = int(round(target * 100))
         replacement = Order(open_main.side, "main", target, open_main.contracts, remaining, fresh=False)
-        state.orders.remove(open_main)
-        state.orders.append(replacement)
+        orders.remove(open_main)
+        orders.append(replacement)
         replacement.check(remaining, asks.get(open_main.side, 0.0))
-        state.ladder_rung_cents = new_c
         note = (
             f"ladder_{open_main.side.lower()}_{old_c}c_to_{new_c}c_"
             f"after_{held.side.lower()}_left{remaining:.0f}"
         )
-        state.note(note)
-        state.action_reason = note
+        if note_fn is not None:
+            note_fn(note, new_c)
+        return note
+
+    def _maybe_ladder(self, state, remaining, asks):
+        def note_fn(note, new_c):
+            state.ladder_rung_cents = new_c
+            state.note(note)
+            state.action_reason = note
+
+        self._maybe_ladder_orders(state.orders, remaining, asks, note_fn=note_fn)
 
     def _trade_tick(self, state, now, remaining, up_ask, down_ask):
         """Fill resting legs; ladder open side. No cover. No early 1−P."""

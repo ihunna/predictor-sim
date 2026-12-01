@@ -790,7 +790,7 @@ class Dashboard:
             if getattr(sim, "defend", True):
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
-                    f"ladder≤{getattr(sim, 'ladder_start_pct', 93.3):.0f}% left →"
+                    f"ladder from fill every {getattr(sim, 'ladder_step_seconds', 10):.0f}s →"
                     f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover"
                 )
             else:

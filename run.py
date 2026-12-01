@@ -583,7 +583,7 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 40¢) on the *next* market "
-                             "from current open; no early 1−P; ladder from ~20s (5m-scaled, no cover) "
+                             "from current open; no early 1−P; ladder from fill every --ladder-step (no cover) "
                              "(see --preopen-defend); keep resting till end. "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
@@ -685,11 +685,10 @@ def parse_args():
     parser.add_argument("--farm-win", type=int, default=90, metavar="CENTS",
                         help="Farm dual: winner ask ≥ this (default 90).")
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
-                        help="Preopen: one-sided late ladder (default on; no cover).")
-    parser.add_argument("--ladder-start-pct", type=float,
-                        default=100.0 * (1.0 - 20.0 / 300.0), metavar="PCT",
-                        help="Preopen: start ladder when this %% of window or less remains "
-                             "(default ~93.3 = 20s after open on 5m; scales with duration).")
+                        help="Preopen: one-sided ladder from fill (default on; no cover).")
+    parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
+                        help="Preopen: seconds between open-leg ladder rungs after first fill "
+                             "(default 10; first rung is immediate).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 
@@ -1064,7 +1063,7 @@ def main():
         sim = PreopenDualSim(
             *sim_args, **pre_common,
             defend=args.preopen_defend,
-            ladder_start_pct=args.ladder_start_pct,
+            ladder_step_seconds=args.ladder_step,
             ladder_top_cents=args.ladder_top,
         )
     elif strategy == "gap_dual":

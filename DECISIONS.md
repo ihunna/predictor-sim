@@ -2,22 +2,22 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-01 — TWEAK: ladder starts 20s into 5m (scaled)
+## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
-Default `--ladder-start-pct` ~**93.3%** left (5m → ≤280s left = 20s after open;
-15m → 60s; 60m → 240s). Same rungs 45→60; no cover.
+One-sided ladder starts **immediately** on first fill (incl. preopen): first rung
+right away, then every `--ladder-step` (default **10s**) 45→50→55→60. No
+`--ladder-start-pct` delay. No cover.
 
 ## 2026-12-01 — REMOVED: preopen cover
 
 All sized / face / both-way cover removed. Preopen = rest-both @40 + one-sided
-ladder only (~93.3% left → 45→60 until fill or end). Missed second leg → hold to settle.
+ladder from fill. Missed second leg → hold to settle.
 
-## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder (no cover)
+## 2026-12-01 — IMPLEMENTED: preopen @40 + ladder from fill (no cover)
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
-2. Still one-sided with ≤`--ladder-start-pct` left (default **~93.3%** = 20s
-   into 5m, scaled): ladder open leg **45→50→55→60** (`--ladder-top`) until
-   fill or window end.
+2. One-sided → ladder open leg **45→50→55→60** immediately, then every
+   `--ladder-step` (default **10s**) until fill or window end.
 3. **No** cover.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
