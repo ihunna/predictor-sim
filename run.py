@@ -700,6 +700,12 @@ def parse_args():
                         help="Preopen defend: extra ¢/contract of profit in cover size (default 1).")
     parser.add_argument("--defend-cover-cap", type=int, default=200, metavar="N",
                         help="Preopen defend: max contracts per cover/both-way leg (default 200).")
+    parser.add_argument("--defend-loser-rise", type=int, default=2, metavar="CENTS",
+                        help="Preopen defend: pause cover if held/loser ask rose by this many ¢ "
+                             "over --defend-loser-lookback (default 2; 0 = off).")
+    parser.add_argument("--defend-loser-lookback", type=float, default=15.0, metavar="SECONDS",
+                        help="Preopen defend: seconds of ask history for loser-rising pause "
+                             "(default 15).")
 
     parser.add_argument("--scalp-streak", type=int, default=None, metavar="N",
                         help="Scalp: exact streak length to fade (buy other side). "
@@ -1077,6 +1083,8 @@ def main():
             defend_min_winner_cents=args.defend_min_winner,
             defend_profit_cents=args.defend_profit,
             defend_cover_cap=args.defend_cover_cap,
+            defend_loser_rise_cents=args.defend_loser_rise,
+            defend_loser_lookback_sec=args.defend_loser_lookback,
         )
     elif strategy == "gap_dual":
         if not 1 <= args.gap_lose <= 49:

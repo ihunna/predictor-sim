@@ -2,6 +2,14 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-01 — IMPLEMENTED: pause cover while loser ask rising
+
+After half-window, if still one-sided and the **held/loser** ask rose
+≥ `--defend-loser-rise` (default **2¢**) over `--defend-loser-lookback` (default
+**15s**), **do not cover** — keep tracking (`defend_pause_loser_rising_*`). Cover
+only once the loser stops rising and winner is still clear. Wrong early covers
+on 5m often flipped as held ask climbed back.
+
 ## 2026-12-01 — FIX: preopen empty windows (probe mismatch → never_placed)
 
 Not cancelled. Live `preopen_none` rows were `preopen_probe_mismatch_*` /

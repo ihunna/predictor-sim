@@ -1070,6 +1070,30 @@ def test_preopen_dual_defend_waits_until_half(tmp):
     assert state.action_reason.startswith("defend_cover_up_80c_")
 
 
+def test_preopen_dual_pause_cover_when_loser_rising(tmp):
+    """If held/loser ask is rising, pause cover; cover once it stops rising."""
+    sim = new_preopen_sim(tmp)
+    sim.defend_loser_lookback_sec = 10.0
+    sim.defend_loser_rise_cents = 2
+    next_start, next_end = END, END + 300
+    sim.begin_next_probe(next_start, next_end)
+    # Only Down fills preopen → held Down, loser when Up is winning
+    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    assert state.down_fill_price == 0.49
+    ptb, btc_up = 100.0, 100.20
+    # Build trail before half: loser (Down) ask low, then rising through half
+    sim.on_tick(next_start + 140, 0.70, 0.30, btc=btc_up, ptb=ptb)  # left 160
+    sim.on_tick(next_start + 150, 0.72, 0.35, btc=btc_up, ptb=ptb)  # half; Down +5¢ vs 10s ago
+    assert not getattr(state, "preopen_defended", False)
+    assert "defend_pause_loser_rising_down" in (state.action_reason or "")
+    # Loser stops rising (flat/down) while Up still clear → cover
+    sim.on_tick(next_start + 165, 0.80, 0.34, btc=btc_up, ptb=ptb)
+    assert state.preopen_defended
+    assert state.action_reason.startswith("defend_cover_up_")
+
+
 def test_preopen_dual_defend_covers_clear_winner(tmp):
     """Clear winner (≥65¢) from halfway → cover-buy winner only (no sell)."""
     sim = new_preopen_sim(tmp)
@@ -2232,6 +2256,7 @@ def main():
             test_preopen_dual_mismatch_places_fallback_keeps_next_probe,
             test_preopen_dual_no_probe_places_fallback,
             test_preopen_dual_defend_waits_until_half,
+            test_preopen_dual_pause_cover_when_loser_rising,
             test_preopen_dual_defend_covers_clear_winner,
             test_preopen_dual_defend_no_sell_when_too_dear,
             test_preopen_dual_maker_rebate_on_both_fill,

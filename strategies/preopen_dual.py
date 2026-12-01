@@ -7,11 +7,14 @@ Correct flow:
    (e.g. Up@49 → Down@51). Applies preopen and after handoff.
 4. If still one-sided **from halfway onward** (default): buy the winner
    (clear ask ≥ threshold → cover only; else both-way if ask gap). No sell.
+   If the **loser** (our held side) ask is **rising**, pause cover and keep
+   tracking until it stops rising — then cover if still one-sided.
 5. When N+1 becomes current, keep those orders (incl. any reprice) and probe N+2.
 """
 
 import math
 import time
+from collections import deque
 
 from sim import BaseSim, Order
 
@@ -24,7 +27,9 @@ class PreopenDualSim(BaseSim):
 
     def __init__(self, *args, defend_delta_pct=0.0, defend_max_left_pct=50.0,
                  defend_min_winner_cents=65, defend_profit_cents=1,
-                 defend_cover_cap=200, defend=True, **kwargs):
+                 defend_cover_cap=200, defend=True,
+                 defend_loser_rise_cents=2, defend_loser_lookback_sec=15.0,
+                 **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
@@ -40,6 +45,9 @@ class PreopenDualSim(BaseSim):
         self.defend_profit_cents = max(0, int(defend_profit_cents))
         # Max contracts for a single cover/both-way leg (no sell path).
         self.defend_cover_cap = max(self.contracts, int(defend_cover_cap))
+        # Pause cover while held/loser ask rose by this many ¢ over lookback.
+        self.defend_loser_rise_cents = max(0, int(defend_loser_rise_cents))
+        self.defend_loser_lookback_sec = max(1.0, float(defend_loser_lookback_sec))
         self._reset_probe()
 
     def _reset_probe(self):
@@ -69,9 +77,13 @@ class PreopenDualSim(BaseSim):
                 if abs(self.defend_max_left_pct - 50.0) < 1e-9
                 else f"when ≤{self.defend_max_left_pct:.0f}% left"
             )
+            pause = (
+                f"; pause cover if loser↑≥{self.defend_loser_rise_cents}¢/{self.defend_loser_lookback_sec:.0f}s"
+                if self.defend_loser_rise_cents > 0 else ""
+            )
             defend = (
                 f"; one-sided {half}: clear≥{self.defend_min_winner_cents}¢ → cover winner; "
-                f"else both-way if ask gap (cap {self.defend_cover_cap})"
+                f"else both-way if ask gap (cap {self.defend_cover_cap}){pause}"
             )
         else:
             defend = "; defend off"
@@ -253,6 +265,8 @@ class PreopenDualSim(BaseSim):
     def _sync_reason(self, state):
         if getattr(state, "preopen_defended", False):
             return  # keep defend_* reason
+        if (state.action_reason or "").startswith("defend_pause_"):
+            return  # keep loser-rising pause while still tracking
         reason = self._fill_reason({o.side for o in state.orders if o.kind == "main" and o.filled})
         if reason != state.action_reason:
             state.action_reason = reason
@@ -363,6 +377,36 @@ class PreopenDualSim(BaseSim):
             return "Up", up_ask
         return "Down", down_ask
 
+    def _record_ask_trail(self, state, remaining, up_ask, down_ask):
+        """Keep a short ask history so we can see if the loser is rising."""
+        trail = getattr(state, "preopen_ask_trail", None)
+        if trail is None:
+            trail = deque(maxlen=120)
+            state.preopen_ask_trail = trail
+        if up_ask <= 0 and down_ask <= 0:
+            return
+        trail.append((float(remaining), float(up_ask or 0.0), float(down_ask or 0.0)))
+
+    def _loser_ask_rising(self, state, lose_side, lose_ask, remaining):
+        """True if held/loser ask rose ≥ threshold over the lookback window."""
+        if self.defend_loser_rise_cents <= 0 or lose_ask <= 0:
+            return False
+        trail = getattr(state, "preopen_ask_trail", None)
+        if not trail:
+            return False
+        # Sample from ~lookback seconds earlier (higher time_left = earlier tick).
+        target_left = remaining + self.defend_loser_lookback_sec
+        prior = None
+        for left, up, down in trail:
+            ask = up if lose_side == "Up" else down
+            if ask <= 0:
+                continue
+            if left + 1e-9 >= target_left:
+                prior = ask  # keep youngest sample that is still ≥ lookback old
+        if prior is None:
+            return False  # not enough history yet — don't pause
+        return lose_ask - prior >= self.defend_loser_rise_cents / 100.0 - 1e-12
+
     def _maybe_defend_winner(self, state, remaining, asks):
         """One-sided: clear winner → cover winner only; else both-way if ask gap. Never sell."""
         if not self.defend or getattr(state, "preopen_defended", False):
@@ -389,6 +433,16 @@ class PreopenDualSim(BaseSim):
             return  # holding the winner — let it ride
         lose_side = "Down" if win_side == "Up" else "Up"
         lose_ask = asks[lose_side]
+        # Loser (our held side) rising → pause cover, keep tracking on later ticks.
+        if self._loser_ask_rising(state, lose_side, lose_ask, remaining):
+            note = (
+                f"defend_pause_loser_rising_{lose_side.lower()}_"
+                f"{int(round(lose_ask * 100))}c_left{remaining:.0f}"
+            )
+            if state.action_reason != note:
+                state.note(note)
+                state.action_reason = note
+            return
         first_cost = held.fill_price * held.contracts
         min_clear = self.defend_min_winner_cents / 100.0
         move = state.btc_move_pct
@@ -451,6 +505,7 @@ class PreopenDualSim(BaseSim):
             return
         if state.orders:
             asks = {"Up": up_ask, "Down": down_ask}
+            self._record_ask_trail(state, remaining, up_ask, down_ask)
             for order in state.orders:
                 order.check(remaining, asks[order.side])
             self._maybe_complete_pair(state.orders, remaining, asks, state=state)
