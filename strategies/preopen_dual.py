@@ -1,44 +1,43 @@
-"""Preopen dual: rest both on the *next* market; ladder the open leg; sized cover.
+"""Preopen dual: rest both on the *next* market; ladder the open leg.
 
 Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
 3. **No** early 1−P reprice. One fill leaves the other at limit until the ladder.
-4. If still one-sided with ≤80% left (5m → ≤240s left): step the open leg up the
-   ladder (45→50→55→60) until cover time — do **not** cover during the ladder.
-5. From ≤20% left (5m → ≤60s left): sized cover
-   (``Q = ceil(cost / (1−ask))``, cap ``--cover-cap``). Too dear → skip. No sell.
-6. When N+1 becomes current, keep those orders and probe N+2.
+4. If still one-sided with ≤~93.3% left (5m → ≤280s left = 20s after open,
+   scaled): step the open leg up the ladder (45→50→55→60) until fill or window
+   end. **No** late cover / sized buy.
+5. When N+1 becomes current, keep those orders and probe N+2.
 """
 
-import math
 import time
 
 from sim import BaseSim, Order
 
 
 class PreopenDualSim(BaseSim):
-    """Both @limit on next market; hand off; ladder open leg; sized winner cover."""
+    """Both @limit on next market; hand off; ladder open leg. No cover."""
 
     strategy = "preopen_dual"
     start_mode = "dual"
 
     def __init__(self, *args, defend=True,
-                 ladder_start_pct=80.0, face_cover_pct=20.0, ladder_top_cents=60,
-                 defend_delta_pct=0.0, cover_cap=200, **kwargs):
+                 ladder_start_pct=100.0 * (1.0 - 20.0 / 300.0),  # ~93.3%: 20s into 5m
+                 ladder_top_cents=60, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
+        # Drop obsolete cover kwargs from older CLIs.
+        kwargs.pop("face_cover_pct", None)
+        kwargs.pop("cover_cap", None)
+        kwargs.pop("defend_delta_pct", None)
         super().__init__(*args, **kwargs)
         self.defend = bool(defend)
-        # Ladder begins when this % of the window (or less) remains (80% → 240s on 5m).
-        self.ladder_start_pct = max(5.0, min(95.0, float(ladder_start_pct)))
-        # Sized cover only from this % left (20% → 60s on 5m); ladder runs until then.
-        self.face_cover_pct = max(1.0, min(self.ladder_start_pct - 1.0, float(face_cover_pct)))
+        # Ladder begins when this % of the window (or less) remains
+        # (default ~93.3% → 20s after open on 5m; 60s on 15m; 240s on 60m).
+        self.ladder_start_pct = max(5.0, min(99.0, float(ladder_start_pct)))
         self.ladder_top_cents = max(self.limit_cents + 1, min(95, int(ladder_top_cents)))
-        self.defend_delta_pct = max(0.0, float(defend_delta_pct))
-        self.cover_cap = max(1, int(cover_cap))
         self._reset_probe()
 
     def _reset_probe(self):
@@ -65,14 +64,12 @@ class PreopenDualSim(BaseSim):
     def ladder_start_left_seconds(self):
         return self.duration * 60 * self.ladder_start_pct / 100.0
 
-    def face_cover_left_seconds(self):
-        return self.duration * 60 * self.face_cover_pct / 100.0
-
     def ladder_step_interval(self):
+        """Spread rungs from ladder start down to ~5s left."""
         rungs = self.ladder_rungs()
         if not rungs:
             return 30.0
-        window = self.ladder_start_left_seconds() - self.face_cover_left_seconds()
+        window = max(5.0, self.ladder_start_left_seconds() - 5.0)
         return max(5.0, window / len(rungs))
 
     def summarize(self):
@@ -83,16 +80,12 @@ class PreopenDualSim(BaseSim):
         rungs = [f"{int(r * 100)}" for r in self.ladder_rungs()]
         ladder = (
             f"; one-sided ≤{self.ladder_start_pct:.0f}% left: ladder open "
-            f"{'→'.join(rungs)}¢ ~{self.ladder_step_interval():.0f}s/step"
-            if self.defend and rungs else ""
-        )
-        face = (
-            f"; ≤{self.face_cover_pct:.0f}% left: sized cover (cap {self.cover_cap})"
-            if self.defend else "; defend off"
+            f"{'→'.join(rungs)}¢ ~{self.ladder_step_interval():.0f}s/step; no cover"
+            if self.defend and rungs else "; ladder off"
         )
         return (
             f"Preopen dual: rest both @{self.limit_cents}¢ x{self.contracts} on next market"
-            f"{rebate}{ladder}{face}; no early 1−P reprice; keep resting till end "
+            f"{rebate}{ladder}; no early 1−P reprice; keep resting till end "
             f"| capital ${self.capital:.2f} ({self.capital_source})"
         )
 
@@ -192,10 +185,8 @@ class PreopenDualSim(BaseSim):
         return "preopen_none"
 
     def _sync_reason(self, state):
-        if getattr(state, "preopen_defended", False):
-            return
         reason_now = state.action_reason or ""
-        if reason_now.startswith(("ladder_", "cover_too_dear_", "cover_no_capital_", "cover_")):
+        if reason_now.startswith("ladder_"):
             return
         reason = self._fill_reason({o.side for o in state.orders if o.kind == "main" and o.filled})
         if reason != state.action_reason:
@@ -281,38 +272,6 @@ class PreopenDualSim(BaseSim):
             self._reset_probe()
         return state
 
-    @staticmethod
-    def _ask_or_complement(ask, other_ask):
-        """Tradeable price: real ask, else 1−other when the winner book is empty."""
-        if ask > 0:
-            return ask
-        if other_ask > 0:
-            return round(min(0.99, max(0.01, 1.0 - other_ask)), 4)
-        return 0.0
-
-    def _clear_winner(self, state, up_ask, down_ask):
-        """Winner from BTC Δ when decisive, else higher ask.
-
-        Late books often empty the winner's asks (feed shows 0) while the loser
-        still prints 1¢ — use 1−loser as the lift price so cover can evaluate.
-        """
-        move = state.btc_move_pct
-        thr = self.defend_delta_pct
-        up_px = self._ask_or_complement(up_ask, down_ask)
-        down_px = self._ask_or_complement(down_ask, up_ask)
-        if move is not None:
-            if move > thr + 1e-12 and up_px > 0:
-                return "Up", up_px
-            if move < -thr - 1e-12 and down_px > 0:
-                return "Down", down_px
-        if up_px <= 0 or down_px <= 0:
-            return None
-        if abs(up_px - down_px) < 1e-9:
-            return None
-        if up_px > down_px:
-            return "Up", up_px
-        return "Down", down_px
-
     def _one_sided(self, state):
         mains = [o for o in state.orders if o.kind == "main"]
         filled = [o for o in mains if o.filled]
@@ -322,22 +281,20 @@ class PreopenDualSim(BaseSim):
         return filled[0], open_mains[0]
 
     def _maybe_ladder(self, state, remaining, asks):
-        """Step the open main up the ladder while one-sided in the ladder window."""
-        if not self.defend or getattr(state, "preopen_defended", False):
+        """Step the open main up the ladder while one-sided (until fill or window end)."""
+        if not self.defend:
             return
         rungs = self.ladder_rungs()
         if not rungs:
             return
         start_left = self.ladder_start_left_seconds()
-        face_left = self.face_cover_left_seconds()
-        if remaining > start_left + 1e-9 or remaining <= face_left + 1e-9:
+        if remaining > start_left + 1e-9 or remaining <= 0:
             return
         pair = self._one_sided(state)
         if not pair:
             return
         held, open_main = pair
         interval = self.ladder_step_interval()
-        # How far into the ladder window (0 at start_left → full at face_left).
         elapsed = start_left - remaining
         step = min(len(rungs) - 1, max(0, int(elapsed / interval)))
         target = rungs[step]
@@ -357,68 +314,8 @@ class PreopenDualSim(BaseSim):
         state.note(note)
         state.action_reason = note
 
-    def _cover_qty(self, held_cost, win_ask):
-        """Contracts of winner at ``win_ask`` so payout covers ``held_cost`` (break-even)."""
-        edge = 1.0 - win_ask
-        if edge <= 1e-9 or held_cost <= 0:
-            return 0
-        return int(math.ceil(held_cost / edge - 1e-12))
-
-    def _maybe_face_cover(self, state, remaining, asks):
-        """After the ladder window: sized-buy winner so payout covers held cost."""
-        if not self.defend or getattr(state, "preopen_defended", False):
-            return
-        if any(o.kind == "hedge" for o in state.orders):
-            state.preopen_defended = True
-            return
-        # Ladder first (80%→20% left); cover only from ~1m left on 5m.
-        if remaining > self.face_cover_left_seconds() + 1e-9:
-            return
-        pair = self._one_sided(state)
-        if not pair:
-            return
-        held, open_main = pair
-        clear = self._clear_winner(state, asks["Up"], asks["Down"])
-        if not clear:
-            return
-        win_side, win_ask = clear
-        if win_ask <= 0:
-            return
-        if win_side == held.side:
-            return  # already holding winner — let it ride
-        win_c = int(round(win_ask * 100))
-        held_cost = held.fill_price * held.contracts
-        qty = self._cover_qty(held_cost, win_ask)
-        if qty <= 0 or qty > self.cover_cap:
-            state.action_reason = (
-                f"cover_too_dear_{win_side.lower()}_{win_c}c_need{qty}_"
-                f"cap{self.cover_cap}_after_{held.side.lower()}_left{remaining:.0f}"
-            )
-            return
-        notional = qty * win_ask
-        if notional > self.capital + 1e-9:
-            state.action_reason = (
-                f"cover_no_capital_{win_side.lower()}_{win_c}c_x{qty}_"
-                f"need${notional:.2f}_have${self.capital:.2f}_left{remaining:.0f}"
-            )
-            return
-        # Cancel open rest; lift sized winner at ask.
-        state.orders.remove(open_main)
-        hedge = Order(win_side, "hedge", win_ask, qty, remaining, fresh=True)
-        state.orders.append(hedge)
-        hedge.check(remaining, win_ask)
-        state.hedge_time_left = remaining
-        state.preopen_defended = True
-        note = (
-            f"cover_{win_side.lower()}_{win_c}c_x{qty}_"
-            f"after_{held.side.lower()}_cost{int(round(held_cost * 100))}c_"
-            f"left{remaining:.0f}"
-        )
-        state.note(note)
-        state.action_reason = note
-
     def _trade_tick(self, state, now, remaining, up_ask, down_ask):
-        """Fill resting legs; ladder open side; sized winner cover. No early 1−P."""
+        """Fill resting legs; ladder open side. No cover. No early 1−P."""
         if not state.trading or state.cancelled_time_left is not None or state.stop_time_left is not None:
             return
         if state.orders:
@@ -426,7 +323,6 @@ class PreopenDualSim(BaseSim):
             for order in state.orders:
                 order.check(remaining, asks[order.side])
             self._maybe_ladder(state, remaining, asks)
-            self._maybe_face_cover(state, remaining, asks)
             for order in state.orders:
                 order.check(remaining, asks[order.side])
             self._sync_reason(state)

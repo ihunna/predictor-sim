@@ -552,7 +552,11 @@ class Dashboard:
                                 f"[cancel] {o.contracts} @ {round(o.price * 100)}¢ cancelled (stop-loss)",
                                 style="dim"))
                         else:
-                            line = Text(f"[open] buying {o.contracts} @ {round(o.price * 100)}¢{tag}", style="yellow")
+                            px = round(o.price * 100)
+                            line = Text(f"[open] buying {o.contracts} @ {px}¢{tag}", style="yellow")
+                            if (sim.strategy == "preopen_dual" and o.kind == "main"
+                                    and px > sim.limit_cents):
+                                line.append(" (ladder)", style="bold cyan")
                             if cancel_at and state.fill_type == "none":
                                 line.append(f"  (cancel {cancel_clock(cancel_at)})", style="dim")
                             order_lines.append(line)
@@ -614,6 +618,9 @@ class Dashboard:
                     summary.append(" · if Down wins ")
                     summary.append(f"{if_down:+.2f}", style="bold green" if if_down >= 0 else "bold red")
                 parts.append(summary)
+                reason = state.action_reason or ""
+                if reason.startswith("ladder_"):
+                    parts.append(Text(f"   {reason}", style="cyan"))
 
             next_probe = socket_info.get("next_probe") if sim.strategy == "preopen_dual" else None
             if next_probe:
@@ -783,13 +790,11 @@ class Dashboard:
             if getattr(sim, "defend", True):
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
-                    f"ladder≤{getattr(sim, 'ladder_start_pct', 80):.0f}% left →"
-                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · "
-                    f"cover≤{getattr(sim, 'face_cover_pct', 20):.0f}% left "
-                    f"cap{getattr(sim, 'cover_cap', 200)}"
+                    f"ladder≤{getattr(sim, 'ladder_start_pct', 93.3):.0f}% left →"
+                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · no ladder/cover · defend off")
+                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"

@@ -2,41 +2,25 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-01 — FIX: ladder/cover too late (live 10:00–10:45)
+## 2026-12-01 — TWEAK: ladder starts 20s into 5m (scaled)
 
-Log: first ladder always `left120`; cover only in last 30s → by then ask ~99¢
-(`cover_too_dear_need2040` / face×N −$20). Sized cover was affordable for
-minutes earlier (e.g. 80¢ Q≈100). Defaults: ladder from **80%** left (240s on 5m) until cover at **20%** left
-(60s / ~1m). Cover does **not** fire mid-ladder when ask > ladder top.
+Default `--ladder-start-pct` ~**93.3%** left (5m → ≤280s left = 20s after open;
+15m → 60s; 60m → 240s). Same rungs 45→60; no cover.
 
-## 2026-12-01 — IMPLEMENTED: late cover is sized (not face×N)
+## 2026-12-01 — REMOVED: preopen cover
 
-Face×N at 99¢ locked ~full loser loss. Late cover now sizes
-`Q = ceil(held_cost / (1−ask))` up to `--cover-cap` (default **200**). Over cap
-or over capital → `cover_too_dear_*` / `cover_no_capital_*` (skip). Empty winner
-ask still prices at **1−loser**; at 99¢ that usually trips too-dear (correct).
+All sized / face / both-way cover removed. Preopen = rest-both @40 + one-sided
+ladder only (~93.3% left → 45→60 until fill or end). Missed second leg → hold to settle.
 
-## 2026-12-01 — FIX: cover when winner ask is empty
-
-Live `08:30` 5m: ladder 40→60 worked; cover never fired. Delta log showed Up ask
-empty (`@/1`) while BTC +0.3% Up / Down@1¢. Lift price uses **1−loser** when
-winner book empty (then sized / too-dear gate).
-
-## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder + cover
+## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder (no cover)
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
-2. Still one-sided with ≤`--ladder-start-pct` left (default **40%**): ladder
-   open leg **45→50→55→60** (`--ladder-top`).
-3. Still one-sided with ≤`--face-cover-pct` left (default **10%**): **sized**
-   winner cover (see above). No sell / no both-way.
+2. Still one-sided with ≤`--ladder-start-pct` left (default **~93.3%** = 20s
+   into 5m, scaled): ladder open leg **45→50→55→60** (`--ladder-top`) until
+   fill or window end.
+3. **No** cover.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
-
-## 2026-12-01 — SUPERSEDED (by ladder+face): urgent / rise-pause / half / sized cover
-
-Prior defend path (urgent loser≤15¢, rise-pause, half-window sized cover,
-both-way) replaced by late ladder + face-value ×N. Ask>0 guard and
-probe-mismatch fallback still apply.
 
 ## 2026-12-01 — FIX: preopen empty windows (probe mismatch → never_placed)
 
