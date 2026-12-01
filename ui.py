@@ -782,14 +782,13 @@ class Dashboard:
         elif sim.strategy == "preopen_dual":
             if getattr(sim, "defend", True):
                 skip = (
-                    f"rest both @{sim.limit_cents}¢ · one-fill→(1−P) · "
-                    f"≤{getattr(sim, 'defend_max_left_pct', 50):.0f}% left · "
-                    f"clear≥{getattr(sim, 'defend_min_winner_cents', 65)}¢→cover; "
-                    f"pause if loser↑≥{getattr(sim, 'defend_loser_rise_cents', 2)}¢; "
-                    f"else both-way if gap"
+                    f"rest both @{sim.limit_cents}¢ · no early 1−P · "
+                    f"ladder≤{getattr(sim, 'ladder_start_pct', 40):.0f}% left →"
+                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · "
+                    f"face≤{getattr(sim, 'face_cover_pct', 10):.0f}% left"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · one-fill→(1−P) · defend off")
+                skip = (f"rest both @{sim.limit_cents}¢ · no ladder/face · defend off")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"

@@ -521,7 +521,7 @@ class WindowState:
         """One order-book sample per tick, for the window's average depth and spread."""
         self.depth_now = depth
         if depth:
-            for key, value in depth.items():
+            for key, value in list(depth.items()):
                 self.depth_sums[key] = self.depth_sums.get(key, 0.0) + value
             self.depth_samples += 1
         if up_ask > 0 and down_ask > 0:

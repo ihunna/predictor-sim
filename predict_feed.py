@@ -425,7 +425,8 @@ class PredictWS:
                 self.book_times.pop(m, None)
                 if m in self.watched:
                     self.watched[m] = now
-            expired = [m for m, t in self.watched.items() if m != market_id and now - t > MARKET_WATCH_SECONDS]
+            expired = [m for m, t in list(self.watched.items())
+                       if m != market_id and now - t > MARKET_WATCH_SECONDS]
             for m in expired:
                 self.watched.pop(m, None)
                 self.variants.pop(m, None)

@@ -2,13 +2,23 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-01 — IMPLEMENTED: pause cover while loser ask rising
+## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder + face-value cover
 
-After half-window, if still one-sided and the **held/loser** ask rose
-≥ `--defend-loser-rise` (default **2¢**) over `--defend-loser-lookback` (default
-**15s**), **do not cover** — keep tracking (`defend_pause_loser_rising_*`). Cover
-only once the loser stops rising and winner is still clear. Wrong early covers
-on 5m often flipped as held ask climbed back.
+Replaced early 1−P reprice and half-window sized cover with:
+
+1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
+2. Still one-sided with ≤`--ladder-start-pct` left (default **40%** = 120s on 5m):
+   step open leg **45→50→55→60** (`--ladder-top`) on a fixed interval.
+3. Still one-sided with ≤`--face-cover-pct` left (default **10%** = 30s on 5m):
+   buy **winner ×N at ask** (face value — not sized cover). No sell / no both-way.
+
+Toggle: `--preopen-defend` / `--no-preopen-defend`.
+
+## 2026-12-01 — SUPERSEDED (by ladder+face): urgent / rise-pause / half / sized cover
+
+Prior defend path (urgent loser≤15¢, rise-pause, half-window sized cover,
+both-way) replaced by late ladder + face-value ×N. Ask>0 guard and
+probe-mismatch fallback still apply.
 
 ## 2026-12-01 — FIX: preopen empty windows (probe mismatch → never_placed)
 
@@ -17,26 +27,6 @@ Not cancelled. Live `preopen_none` rows were `preopen_probe_mismatch_*` /
 current got no limits. Fix: on missed handoff, **rest both @limit on current**
 (`preopen_open_fallback`); if probe is already ahead, **keep** it. `run_window`
 resumes the same window after a loop error instead of calling `start_window` again.
-
-## 2026-12-01 — IMPLEMENTED: preopen cover only from half-window
-
-One-sided cover waits until **half the window** (`--defend-max-left-pct` default
-**50**): no cover in the first half; once ≤50% remains and still one-sided, same
-cover / both-way rules as below. Live 5m early covers (3–20s in) were the bleed;
-half-wait buy-winner replay flipped 5m from −$21 → ~+$3 on that pull.
-
-## 2026-11-30 — IMPLEMENTED: preopen defend cover / both-way (no sell)
-
-One-sided defend (**no sell-to-cut-loss** — PP too small to eat realized cuts):
-
-1. **Clear winner** (ask ≥ `--defend-min-winner`, default **65¢**) → buy **winner
-   only**, `Q = ceil((cost+profit)/(1−ask))` up to `--defend-cover-cap` (default 200).
-2. **Else** → **both-way** if asks still have a gap (`Pw+Pl < 1`): buy equal Q of
-   winner + loser at ask so either outcome can flatten.
-3. If neither fits (no gap / over cap) → keep resting; never sell the loser.
-
-Toggle: `--preopen-defend` / `--no-preopen-defend`.
-Timing: `--defend-max-left-pct` (default **50** = from halfway).
 
 ## 2026-11-30 — IMPLEMENTED: farm dual (decided-window sequential 99¢ pair)
 
@@ -56,18 +46,16 @@ New `--strategy gap_dual`: in-window only (no preopen). Wait until one side is
 so the two limits sum to **99¢**. No cancel / no flatten.
 Trades: `*-predict-gap_dual-trades.csv`.
 
-## 2026-11-30 — IMPLEMENTED: preopen one-fill → reprice other to (1−fill)
+## 2026-11-30 — SUPERSEDED: preopen one-fill → reprice other to (1−fill)
 
-After exactly one side fills at P, cancel the other @49 and rest it at **(1−P)**
-so the pair sums to **$1** (Up@49 → Down@51). Same rule preopen and in-window.
-Both-fill settle edge = 0; edge is maker rebate only. Still holds if second never fills.
+Was: after one fill at P, rest other at **(1−P)**. Removed — open leg stays at
+limit until the late ladder (see 2026-12-01 ladder+face).
 
-## 2026-11-30 — FIX: preopen maker@49 (+2¢) + UP/DOWN rebate in PnL
+## 2026-11-30 — FIX: preopen maker fill + UP/DOWN rebate in PnL
 
-Preopen rests as **maker only** (no first-look taker lift). Both@49 before any one-fill
-reprice would lock +2¢; after reprice the second leg targets the $1 complement.
+Preopen rests as **maker only** (no first-look taker lift).
 `compute_result` credits **25% maker rebate** of the taker fee on maker fills;
-API `maker_fee_bps` is 0 (makers pay nothing).
+API `maker_fee_bps` is 0 (makers pay nothing). Default limit now **40¢**.
 
 ## 2026-11-30 — FIX: preopen dual continuous next+current tracking
 
@@ -76,13 +64,13 @@ UI shows next (N+1) Up/Down as sub-info (open/filled). When N+1 opens, those ord
 keep filling on its book and a fresh probe starts for N+2. `prepare_next` retries
 every 5s if the next book never attaches.
 
-## 2026-11-30 — IMPLEMENTED: preopen dual @49¢ (probe early, rest till end)
+## 2026-11-30 — IMPLEMENTED: preopen dual (probe early, rest till end)
 
 New `--strategy preopen_dual`: from current window open, subscribe to the **next**
-market and rest both buys at `--limit` (default **49¢**). Fills can happen preopen
-or after open — unfilled legs **keep resting until fill or window end**. **No cancel,
-no flatten**. No *new* pair after open (only the preopen resting orders). Data probe
-via `*-predict-preopen-dual-trades.csv`.
+market and rest both buys at `--limit` (default now **40¢**; was 49). Fills can
+happen preopen or after open — unfilled legs **keep resting until fill or window
+end**. **No cancel, no flatten**. No *new* pair after open. Data:
+`*-predict-preopen-dual-trades.csv`.
 
 ## 2026-11-12 — IMPLEMENTED: against entry max 50→55¢
 

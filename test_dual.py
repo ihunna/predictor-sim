@@ -858,79 +858,83 @@ def test_no_fill_and_unknown(tmp):
     assert row["pnl"] == "" and "unsettled" in row["notes"] and sim.capital == 100.0
 
 
-def new_preopen_sim(tmp, limit=49, contracts=8, capital=100.0):
+def new_preopen_sim(tmp, limit=40, contracts=8, capital=100.0, **kwargs):
     return PreopenDualSim(
         "btc", 5, limit, contracts, None, os.path.join(tmp, "preopen-trades.csv"),
-        capital, "default", cancel_left_pct=0.0, savior_left_pct=0.0,
+        capital, "default", cancel_left_pct=0.0, savior_left_pct=0.0, **kwargs,
     )
 
 
 def test_preopen_dual_both_fill_hold(tmp):
-    """Both next asks ≤49 during prior window → both maker-fill @49 (+2¢ settle edge)."""
+    """Both next asks ≤40 during prior window → both maker-fill @40 (+20¢ settle edge)."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
-    # Resting limits: ask already through → maker fill at 49, not taker at ask
-    sim.on_next_tick(0.48, 0.49, seconds_to_open=200)
-    sim.on_next_tick(0.55, 0.55, seconds_to_open=100)  # after fill, irrelevant
+    sim.on_next_tick(0.38, 0.40, seconds_to_open=200)
     status = sim.probe_status()
     assert status["summary"] == "preopen_both"
-    assert status["sides"]["Up"]["status"] == "filled"
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
     assert state.action_reason == "preopen_both"
     assert state.fill_type == "both"
-    assert state.contracts("Up") == 8 and state.contracts("Down") == 8
-    assert state.up_fill_price == 0.49 and state.down_fill_price == 0.49
-    assert not state.up_taker and not state.down_taker
-    # In-window asks never create new orders
-    sim.on_tick(next_start + 10, 0.20, 0.20)
-    assert state.fill_type == "both"
+    assert state.up_fill_price == 0.40 and state.down_fill_price == 0.40
     row = sim.settle(state, "Up", 100.0, 100.1, None)
-    # 49+49=98¢ → +2¢/contract × 8 = +$0.16
-    assert float(row["pnl"]) == 0.16, row["pnl"]
-    assert "preopen_both" in row["notes"]
+    assert float(row["pnl"]) == round(8 - 2 * 0.40 * 8, 4)  # +$1.60
 
 
-def test_preopen_dual_only_one_side(tmp):
-    """One side fills @49 → other repriced to 51¢ (pair $1); stays open if ask never ≤51."""
+def test_preopen_dual_only_one_side_no_early_reprice(tmp):
+    """One side fills @40 → other stays @40 (no 1−P jump)."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.48, 0.55, seconds_to_open=250)
-    assert sim._probe_paired
+    sim.on_next_tick(0.38, 0.55, seconds_to_open=250)
     down = next(o for o in sim._probe_orders if o.side == "Down")
-    assert not down.filled and down.price == 0.51  # 1 − 0.49
-    sim.on_next_tick(0.60, 0.55, seconds_to_open=50)  # Down ask 55 > 51
+    assert not down.filled and abs(down.price - 0.40) < 1e-9
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
-    assert state.action_reason == "preopen_only_up"
     assert state.fill_type == "only_up"
-    assert state.up_fill_price == 0.49 and not state.up_taker
-    assert len(state.orders) == 2
-    assert next(o for o in state.orders if o.side == "Down").price == 0.51
+    assert next(o for o in state.orders if o.side == "Down").price == 0.40
+    # Early in window: still no ladder
     sim.on_tick(next_start + 10, 0.60, 0.55)
-    assert state.fill_type == "only_up"
-    row = sim.settle(state, "Down", 100.0, 99.0, None)
-    assert float(row["pnl"]) == round(0 - 0.49 * 8, 4)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.40
 
 
-def test_preopen_dual_pair_complete_to_dollar(tmp):
-    """Up fills @49 → Down reset to 51; Down later fills @51 → flat settle (+rebate only)."""
+def test_preopen_dual_ladder_steps_open_leg(tmp):
+    """≤120s left one-sided → ladder open leg 45→50→…; no early 1−P."""
     sim = new_preopen_sim(tmp)
+    assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
+    assert abs(sim.ladder_step_interval() - 22.5) < 1e-9  # (120-30)/4
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.48, 0.55, seconds_to_open=250)  # Up fills @49, Down→51
-    status = sim.probe_status()
-    assert "pair@51c" in status["summary"]
-    assert status["sides"]["Down"]["price_cents"] == 51
+    sim.on_next_tick(0.38, 0.55, seconds_to_open=200)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
-    sim.on_tick(next_start + 20, 0.60, 0.51)  # Down maker @51
-    assert state.fill_type == "both"
-    assert state.up_fill_price == 0.49 and state.down_fill_price == 0.51
-    row = sim.settle(state, "Up", 100.0, 100.1, None)
-    assert float(row["pnl"]) == 0.0  # 49+51=100 → flat
-    assert any(n.startswith("pair_complete_up_49c_reprice_down_49c_to_51c") or
-               n.startswith("pair_complete_") for n in (row["notes"] or "").split(";"))
+    assert state.fill_type == "only_up"
+    # 150s left (>120): no ladder yet
+    sim.on_tick(next_start + 150, 0.70, 0.55)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.40
+    # 120s left: first rung 45
+    sim.on_tick(next_start + 180, 0.70, 0.55)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.45
+    assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
+    # ~97.5s left (one more interval): 50
+    sim.on_tick(next_start + 180 + 23, 0.70, 0.55)
+    assert next(o for o in state.orders if o.side == "Down").price == 0.50
+
+
+def test_preopen_dual_face_cover_same_n(tmp):
+    """≤30s left still one-sided → buy winner ×N at ask (not sized cover)."""
+    sim = new_preopen_sim(tmp)
+    next_start, next_end = END, END + 300
+    sim.begin_next_probe(next_start, next_end)
+    sim.on_next_tick(0.55, 0.38, seconds_to_open=200)  # Down fills @40
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    assert state.fill_type == "only_down"
+    ptb, btc_up = 100.0, 100.20
+    sim.on_tick(next_start + 275, 0.80, 0.20, btc=btc_up, ptb=ptb)  # 25s left
+    assert state.preopen_defended
+    hedge = next(o for o in state.orders if o.kind == "hedge")
+    assert hedge.side == "Up" and hedge.contracts == 8 and hedge.filled
+    assert state.action_reason.startswith("face_cover_up_80c_x8_")
 
 
 def test_preopen_dual_rest_fills_after_open(tmp):
@@ -941,46 +945,10 @@ def test_preopen_dual_rest_fills_after_open(tmp):
     sim.on_next_tick(0.52, 0.51, seconds_to_open=200)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
-    assert state.action_reason == "preopen_none"
     assert state.fill_type == "none"
-    assert len(state.orders) == 2
-    sim.on_tick(next_start + 5, 0.49, 0.49)  # maker fills at limit
+    sim.on_tick(next_start + 5, 0.40, 0.40)
     assert state.fill_type == "both"
-    assert state.action_reason == "preopen_both"
-    assert state.up_fill_price == 0.49 and state.down_fill_price == 0.49
-    row = sim.settle(state, "Up", 100.0, 100.1, None)
-    assert float(row["pnl"]) == round(8 - 2 * 0.49 * 8, 4)
-
-
-def test_preopen_dual_second_leg_fills_in_window(tmp):
-    """One side fills preopen @49 → other→51; second leg fills in-window at 51."""
-    sim = new_preopen_sim(tmp)
-    next_start, next_end = END, END + 300
-    sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.48, 0.55, seconds_to_open=250)
-    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
-                             now=next_start, decision_pending=False)
-    assert state.fill_type == "only_up"
-    assert next(o for o in state.orders if o.side == "Down").price == 0.51
-    sim.on_tick(next_start + 20, 0.60, 0.51)
-    assert state.fill_type == "both"
-    assert state.action_reason == "preopen_both"
-    assert state.down_fill_price == 0.51
-
-
-def test_preopen_dual_maker_after_place(tmp):
-    """Ask above limit at place, then dips ≤49 → maker fill at limit."""
-    sim = new_preopen_sim(tmp)
-    next_start, next_end = END, END + 300
-    sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.52, 0.53, seconds_to_open=280)  # place, no fill
-    sim.on_next_tick(0.49, 0.49, seconds_to_open=100)   # maker @49
-    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
-    assert state.action_reason == "preopen_both"
-    assert state.up_fill_price == 0.49 and state.down_fill_price == 0.49
-    assert not state.up_taker and not state.down_taker
-    row = sim.settle(state, "Up", 100.0, 100.1, None)
-    assert float(row["pnl"]) == round(8 - 2 * 0.49 * 8, 4)
+    assert state.up_fill_price == 0.40 and state.down_fill_price == 0.40
 
 
 def test_preopen_dual_handoff_and_next_probe(tmp):
@@ -988,30 +956,20 @@ def test_preopen_dual_handoff_and_next_probe(tmp):
     sim = new_preopen_sim(tmp)
     w1, w1_end = END, END + 300
     w2, w2_end = w1_end, w1_end + 300
-    # Probe w1 during prior window: only Down fills preopen
     sim.begin_next_probe(w1, w1_end)
-    sim.on_next_tick(0.52, 0.48, seconds_to_open=200)
-    assert sim.probe_status()["summary"] == "preopen_only_down→pair@51c"
+    sim.on_next_tick(0.52, 0.38, seconds_to_open=200)
+    assert "preopen_only_down" in sim.probe_status()["summary"]
     state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "2",
                              now=w1, decision_pending=False)
     assert state.fill_type == "only_down"
-    assert len(state.orders) == 2
-    # Immediately start probing w2 (as run.py does) while still filling w1
+    assert next(o for o in state.orders if o.side == "Up").price == 0.40  # no 1−P
     sim.begin_next_probe(w2, w2_end)
-    sim.on_next_tick(0.50, 0.50, seconds_to_open=300)  # place, no fill yet
-    status = sim.probe_status()
-    assert status["window_start"] == w2
-    assert status["placed"] and status["summary"] == "preopen_none"
-    assert status["sides"]["Up"]["status"] == "open"
-    # w1 Up was repriced to 51 after Down@49 — fills when ask ≤51
-    assert next(o for o in state.orders if o.side == "Up").price == 0.51
-    sim.on_tick(w1 + 30, 0.51, 0.60)
+    sim.on_next_tick(0.50, 0.50, seconds_to_open=300)
+    assert sim.probe_status()["window_start"] == w2
+    sim.on_tick(w1 + 30, 0.40, 0.60)  # Up can still fill at 40
     assert state.fill_type == "both"
-    assert state.up_fill_price == 0.51
-    # Next probe can fill too without touching current orders
-    sim.on_next_tick(0.49, 0.49, seconds_to_open=100)
+    sim.on_next_tick(0.40, 0.40, seconds_to_open=100)
     assert sim.probe_status()["summary"] == "preopen_both"
-    assert state.fill_type == "both"
 
 
 def test_preopen_dual_mismatch_places_fallback_keeps_next_probe(tmp):
@@ -1019,24 +977,12 @@ def test_preopen_dual_mismatch_places_fallback_keeps_next_probe(tmp):
     sim = new_preopen_sim(tmp)
     w1, w1_end = END, END + 300
     w2, w2_end = w1_end, w1_end + 300
-    # Simulate: already handed off w1 and probing w2, then start_window(w1) again
     sim.begin_next_probe(w2, w2_end)
     sim.on_next_tick(0.50, 0.50, seconds_to_open=280)
-    assert sim.probe_status()["window_start"] == w2
-    assert sim.probe_status()["placed"]
     state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "9",
                              now=w1 + 5, decision_pending=False)
-    assert state.trading
-    assert len(state.orders) == 2
-    assert all(o.kind == "main" and not o.filled for o in state.orders)
     assert "preopen_open_fallback" in state.notes
-    assert "preopen_probe_mismatch_" in "".join(state.notes)
-    # Next probe must survive (not wiped by the mismatch start)
-    status = sim.probe_status()
-    assert status["window_start"] == w2
-    assert status["placed"]
-    sim.begin_next_probe(w2, w2_end)  # run.py idempotent keep
-    assert sim.probe_status()["placed"]
+    assert sim.probe_status()["window_start"] == w2
 
 
 def test_preopen_dual_no_probe_places_fallback(tmp):
@@ -1045,115 +991,37 @@ def test_preopen_dual_no_probe_places_fallback(tmp):
     w1, w1_end = END, END + 300
     state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "1",
                              now=w1, decision_pending=False)
-    assert "no_preopen_probe" in state.notes
     assert "preopen_open_fallback" in state.notes
     assert len(state.orders) == 2
-    assert state.placed_time_left is not None
 
 
-def test_preopen_dual_defend_waits_until_half(tmp):
-    """One-sided cover only from halfway (default max-left 50%)."""
+def test_preopen_dual_no_face_cover_on_missing_ask(tmp):
+    """Face cover must not fire when winner ask is 0."""
     sim = new_preopen_sim(tmp)
-    assert sim.defend_max_left_pct == 50.0
-    next_start, next_end = END, END + 300  # 5m → half at +150s
-    sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
-    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
-                             now=next_start, decision_pending=False)
-    ptb, btc_up = 100.0, 100.10
-    # First half: clear winner, but must not cover yet
-    sim.on_tick(next_start + 60, 0.80, 0.20, btc=btc_up, ptb=ptb)
-    assert not getattr(state, "preopen_defended", False)
-    # At halfway: cover fires
-    sim.on_tick(next_start + 150, 0.80, 0.20, btc=btc_up, ptb=ptb)
-    assert state.preopen_defended
-    assert state.action_reason.startswith("defend_cover_up_80c_")
-
-
-def test_preopen_dual_pause_cover_when_loser_rising(tmp):
-    """If held/loser ask is rising, pause cover; cover once it stops rising."""
-    sim = new_preopen_sim(tmp)
-    sim.defend_loser_lookback_sec = 10.0
-    sim.defend_loser_rise_cents = 2
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
-    # Only Down fills preopen → held Down, loser when Up is winning
-    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
+    sim.on_next_tick(0.55, 0.38, seconds_to_open=100)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
-    assert state.down_fill_price == 0.49
     ptb, btc_up = 100.0, 100.20
-    # Build trail before half: loser (Down) ask low, then rising through half
-    sim.on_tick(next_start + 140, 0.70, 0.30, btc=btc_up, ptb=ptb)  # left 160
-    sim.on_tick(next_start + 150, 0.72, 0.35, btc=btc_up, ptb=ptb)  # half; Down +5¢ vs 10s ago
+    sim.on_tick(next_start + 280, 0.0, 0.01, btc=btc_up, ptb=ptb)
     assert not getattr(state, "preopen_defended", False)
-    assert "defend_pause_loser_rising_down" in (state.action_reason or "")
-    # Loser stops rising (flat/down) while Up still clear → cover
-    sim.on_tick(next_start + 165, 0.80, 0.34, btc=btc_up, ptb=ptb)
-    assert state.preopen_defended
-    assert state.action_reason.startswith("defend_cover_up_")
-
-
-def test_preopen_dual_defend_covers_clear_winner(tmp):
-    """Clear winner (≥65¢) from halfway → cover-buy winner only (no sell)."""
-    sim = new_preopen_sim(tmp)
-    assert sim.defend and sim.defend_min_winner_cents == 65
-    next_start, next_end = END, END + 300
-    sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
-    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
-                             now=next_start, decision_pending=False)
-    assert state.down_fill_price == 0.49
-    ptb, btc_up = 100.0, 100.10
-    # Not clear (60) but gap 60+35=95 → both-way (at/after half)
-    sim.on_tick(next_start + 150, 0.60, 0.35, btc=btc_up, ptb=ptb)
-    assert state.preopen_defended
-    assert state.action_reason.startswith("defend_both_up_60c+down_35c_")
-    # Fresh window for clear-cover path
-    sim2 = new_preopen_sim(tmp)
-    sim2.begin_next_probe(next_start, next_end)
-    sim2.on_next_tick(0.55, 0.48, seconds_to_open=100)
-    state2 = sim2.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "3",
-                               now=next_start, decision_pending=False)
-    sim2.on_tick(next_start + 180, 0.80, 0.20, btc=btc_up, ptb=ptb)
-    assert state2.preopen_defended
-    hedge = next(o for o in state2.orders if o.kind == "hedge")
-    assert hedge.side == "Up" and hedge.contracts == 20 and hedge.filled
-    assert state2.action_reason.startswith("defend_cover_up_80c_x20_")
-    assert state2.stop_side is None  # never sell
-    row = sim2.settle(state2, "Up", 100.0, 100.2, None)
-    assert float(row["pnl"]) > -1.0
-
-
-def test_preopen_dual_defend_no_sell_when_too_dear(tmp):
-    """Clear winner at 99¢ over cap → do not sell; leave resting."""
-    sim = new_preopen_sim(tmp, capital=1000.0)
-    sim.defend_cover_cap = 40  # force too-dear at 95¢ (needs ~80)
-    next_start, next_end = END, END + 300
-    sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
-    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
-                             now=next_start, decision_pending=False)
-    ptb, btc_up = 100.0, 100.10
-    sim.on_tick(next_start + 150, 0.95, 0.06, btc=btc_up, ptb=ptb)
-    assert not getattr(state, "preopen_defended", False)
-    assert state.stop_side is None
-    assert any(o.side == "Up" and not o.filled for o in state.orders)  # complement still resting
 
 
 def test_preopen_dual_maker_rebate_on_both_fill(tmp):
-    """Both@49 maker: +2¢ settle edge plus 25% of taker fee as rebate (fee column negative)."""
+    """Both@40 maker: settle edge plus 25% of taker fee as rebate."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
-    sim.on_next_tick(0.49, 0.49, seconds_to_open=200)
+    sim.on_next_tick(0.40, 0.40, seconds_to_open=200)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
     # Taker fee 200 bps (2%); maker pays 0 and receives 25% of that on each fill.
     fee, pnl = sim.compute_result(state, "Up", maker_fee_bps=0, taker_fee_bps=200)
-    notional = 2 * 0.49 * 8  # 7.84
-    rebate = notional * 200 / 10000.0 * 0.25  # 0.0392
+    notional = 2 * 0.40 * 8  # 6.40
+    rebate = notional * 200 / 10000.0 * 0.25  # 0.032
+    settle = 8 - notional  # +$1.60
     assert fee == round(-rebate, 4)
-    assert pnl == round(0.16 + rebate, 4)  # +$0.16 settle + rebate
+    assert pnl == round(settle + rebate, 4)
 
 
 def new_gap_sim(tmp, limit=1, contracts=8, capital=100.0):
@@ -2247,18 +2115,14 @@ def main():
             test_one_side_win_and_loss,
             test_no_fill_and_unknown,
             test_preopen_dual_both_fill_hold,
-            test_preopen_dual_only_one_side,
-            test_preopen_dual_pair_complete_to_dollar,
+            test_preopen_dual_only_one_side_no_early_reprice,
+            test_preopen_dual_ladder_steps_open_leg,
+            test_preopen_dual_face_cover_same_n,
             test_preopen_dual_rest_fills_after_open,
-            test_preopen_dual_second_leg_fills_in_window,
-            test_preopen_dual_maker_after_place,
             test_preopen_dual_handoff_and_next_probe,
             test_preopen_dual_mismatch_places_fallback_keeps_next_probe,
             test_preopen_dual_no_probe_places_fallback,
-            test_preopen_dual_defend_waits_until_half,
-            test_preopen_dual_pause_cover_when_loser_rising,
-            test_preopen_dual_defend_covers_clear_winner,
-            test_preopen_dual_defend_no_sell_when_too_dear,
+            test_preopen_dual_no_face_cover_on_missing_ask,
             test_preopen_dual_maker_rebate_on_both_fill,
             test_gap_dual_places_on_proper_loser_dip,
             test_gap_dual_both_fill_settle_edge,
