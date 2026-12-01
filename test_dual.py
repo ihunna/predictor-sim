@@ -1014,8 +1014,27 @@ def test_preopen_dual_handoff_and_next_probe(tmp):
     assert state.fill_type == "both"
 
 
+def test_preopen_dual_defend_waits_until_half(tmp):
+    """One-sided cover only from halfway (default max-left 50%)."""
+    sim = new_preopen_sim(tmp)
+    assert sim.defend_max_left_pct == 50.0
+    next_start, next_end = END, END + 300  # 5m → half at +150s
+    sim.begin_next_probe(next_start, next_end)
+    sim.on_next_tick(0.55, 0.48, seconds_to_open=100)
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    ptb, btc_up = 100.0, 100.10
+    # First half: clear winner, but must not cover yet
+    sim.on_tick(next_start + 60, 0.80, 0.20, btc=btc_up, ptb=ptb)
+    assert not getattr(state, "preopen_defended", False)
+    # At halfway: cover fires
+    sim.on_tick(next_start + 150, 0.80, 0.20, btc=btc_up, ptb=ptb)
+    assert state.preopen_defended
+    assert state.action_reason.startswith("defend_cover_up_80c_")
+
+
 def test_preopen_dual_defend_covers_clear_winner(tmp):
-    """Clear winner (≥65¢) → cover-buy winner only (no sell)."""
+    """Clear winner (≥65¢) from halfway → cover-buy winner only (no sell)."""
     sim = new_preopen_sim(tmp)
     assert sim.defend and sim.defend_min_winner_cents == 65
     next_start, next_end = END, END + 300
@@ -1025,8 +1044,8 @@ def test_preopen_dual_defend_covers_clear_winner(tmp):
                              now=next_start, decision_pending=False)
     assert state.down_fill_price == 0.49
     ptb, btc_up = 100.0, 100.10
-    # Not clear (60) but gap 60+35=95 → both-way
-    sim.on_tick(next_start + 60, 0.60, 0.35, btc=btc_up, ptb=ptb)
+    # Not clear (60) but gap 60+35=95 → both-way (at/after half)
+    sim.on_tick(next_start + 150, 0.60, 0.35, btc=btc_up, ptb=ptb)
     assert state.preopen_defended
     assert state.action_reason.startswith("defend_both_up_60c+down_35c_")
     # Fresh window for clear-cover path
@@ -1035,7 +1054,7 @@ def test_preopen_dual_defend_covers_clear_winner(tmp):
     sim2.on_next_tick(0.55, 0.48, seconds_to_open=100)
     state2 = sim2.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "3",
                                now=next_start, decision_pending=False)
-    sim2.on_tick(next_start + 90, 0.80, 0.20, btc=btc_up, ptb=ptb)
+    sim2.on_tick(next_start + 180, 0.80, 0.20, btc=btc_up, ptb=ptb)
     assert state2.preopen_defended
     hedge = next(o for o in state2.orders if o.kind == "hedge")
     assert hedge.side == "Up" and hedge.contracts == 20 and hedge.filled
@@ -1055,7 +1074,7 @@ def test_preopen_dual_defend_no_sell_when_too_dear(tmp):
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     ptb, btc_up = 100.0, 100.10
-    sim.on_tick(next_start + 90, 0.95, 0.06, btc=btc_up, ptb=ptb)
+    sim.on_tick(next_start + 150, 0.95, 0.06, btc=btc_up, ptb=ptb)
     assert not getattr(state, "preopen_defended", False)
     assert state.stop_side is None
     assert any(o.side == "Up" and not o.filled for o in state.orders)  # complement still resting
@@ -2173,6 +2192,7 @@ def main():
             test_preopen_dual_second_leg_fills_in_window,
             test_preopen_dual_maker_after_place,
             test_preopen_dual_handoff_and_next_probe,
+            test_preopen_dual_defend_waits_until_half,
             test_preopen_dual_defend_covers_clear_winner,
             test_preopen_dual_defend_no_sell_when_too_dear,
             test_preopen_dual_maker_rebate_on_both_fill,

@@ -783,6 +783,7 @@ class Dashboard:
             if getattr(sim, "defend", True):
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · one-fill→(1−P) · "
+                    f"≤{getattr(sim, 'defend_max_left_pct', 50):.0f}% left · "
                     f"clear≥{getattr(sim, 'defend_min_winner_cents', 65)}¢→cover winner; "
                     f"else both-way if gap"
                 )

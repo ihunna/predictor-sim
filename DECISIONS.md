@@ -2,6 +2,13 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-01 — IMPLEMENTED: preopen cover only from half-window
+
+One-sided cover waits until **half the window** (`--defend-max-left-pct` default
+**50**): no cover in the first half; once ≤50% remains and still one-sided, same
+cover / both-way rules as below. Live 5m early covers (3–20s in) were the bleed;
+half-wait buy-winner replay flipped 5m from −$21 → ~+$3 on that pull.
+
 ## 2026-11-30 — IMPLEMENTED: preopen defend cover / both-way (no sell)
 
 One-sided defend (**no sell-to-cut-loss** — PP too small to eat realized cuts):
@@ -13,6 +20,7 @@ One-sided defend (**no sell-to-cut-loss** — PP too small to eat realized cuts)
 3. If neither fits (no gap / over cap) → keep resting; never sell the loser.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
+Timing: `--defend-max-left-pct` (default **50** = from halfway).
 
 ## 2026-11-30 — IMPLEMENTED: farm dual (decided-window sequential 99¢ pair)
 

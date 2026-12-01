@@ -29,6 +29,9 @@ DEFAULT_FILES = [
     "*-predict-against-trades.csv",
     "*-predict-against-*-trades.csv",  # bare / struct / rsi (each filter has its own file)
     "*-predict-combo-trades.csv",
+    "*-predict-preopen_dual-trades.csv",
+    "*-predict-farm_dual-trades.csv",
+    "*-predict-gap_dual-trades.csv",
     "*-updown.csv",
     # logs archived after a column change; without these a pull after a restart replaces the history
     "*-predict-dual-trades.csv.2*.bak",

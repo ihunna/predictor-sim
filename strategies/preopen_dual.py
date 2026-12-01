@@ -5,11 +5,8 @@ Correct flow:
 2. UI shows N+1 orders as sub-info (filled / still open).
 3. When one side fills at P, cancel the other and rest it at (1−P) so the pair sums to $1
    (e.g. Up@49 → Down@51). Applies preopen and after handoff.
-4. If still one-sided:
-   - **Clear winner** (ask ≥ threshold) → buy **only the winner**, sized to cover
-     cost+profit (no sell-to-cut-loss).
-   - **Else** → both-way: buy winner + extra loser priced with a real gap
-     (asks sum < $1) so either outcome can flatten.
+4. If still one-sided **from halfway onward** (default): buy the winner
+   (clear ask ≥ threshold → cover only; else both-way if ask gap). No sell.
 5. When N+1 becomes current, keep those orders (incl. any reprice) and probe N+2.
 """
 
@@ -24,7 +21,7 @@ class PreopenDualSim(BaseSim):
     strategy = "preopen_dual"
     start_mode = "dual"
 
-    def __init__(self, *args, defend_delta_pct=0.0, defend_max_left_pct=100.0,
+    def __init__(self, *args, defend_delta_pct=0.0, defend_max_left_pct=50.0,
                  defend_min_winner_cents=65, defend_profit_cents=1,
                  defend_cover_cap=200, defend=True, **kwargs):
         kwargs.setdefault("cancel_left_pct", 0.0)
@@ -35,6 +32,7 @@ class PreopenDualSim(BaseSim):
         self.defend = bool(defend)
         # 0 = any non-zero Δ counts; book (higher ask) is the fallback.
         self.defend_delta_pct = max(0.0, float(defend_delta_pct))
+        # Cover only once this % of the window (or less) remains. 50 = from halfway.
         self.defend_max_left_pct = max(0.0, min(100.0, float(defend_max_left_pct)))
         # Winner ask ≥ this → clear winner → cover-buy winner only.
         self.defend_min_winner_cents = max(1, min(99, int(defend_min_winner_cents)))
@@ -65,8 +63,13 @@ class PreopenDualSim(BaseSim):
             if self.maker_rebate_pct > 0 else ""
         )
         if self.defend:
+            half = (
+                "from halfway"
+                if abs(self.defend_max_left_pct - 50.0) < 1e-9
+                else f"when ≤{self.defend_max_left_pct:.0f}% left"
+            )
             defend = (
-                f"; one-sided: clear≥{self.defend_min_winner_cents}¢ → cover winner only; "
+                f"; one-sided {half}: clear≥{self.defend_min_winner_cents}¢ → cover winner; "
                 f"else both-way if ask gap (cap {self.defend_cover_cap})"
             )
         else:
@@ -340,6 +343,7 @@ class PreopenDualSim(BaseSim):
         if any(o.kind == "hedge" for o in state.orders):
             state.preopen_defended = True
             return
+        # Wait until half-window (default 50% left) before covering a one-sided book.
         if self.defend_max_left_pct < 100.0 - 1e-9:
             max_left = self.defend_max_left_seconds()
             if remaining > max_left + 1e-9:

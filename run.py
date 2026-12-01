@@ -663,9 +663,9 @@ def parse_args():
     parser.add_argument("--defend-delta", type=float, default=0.0, metavar="PCT",
                         help="Preopen defend: |BTC Δ| above this picks winner; 0 = any move, "
                              "else higher ask (default 0).")
-    parser.add_argument("--defend-max-left-pct", type=float, default=100.0, metavar="PCT",
+    parser.add_argument("--defend-max-left-pct", type=float, default=50.0, metavar="PCT",
                         help="Preopen defend: only when this %% of window or less remains "
-                             "(default 100 = any time once winner is clear).")
+                             "(default 50 = from halfway; 100 = any time).")
     parser.add_argument("--defend-min-winner", type=int, default=65, metavar="CENTS",
                         help="Preopen defend: winner ask ≥ this = clear → cover winner only "
                              "(default 65). Below that, both-way if ask gap.")

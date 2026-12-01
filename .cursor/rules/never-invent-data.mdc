@@ -1,0 +1,12 @@
+---
+description: Never invent data; ask when missing or in doubt
+alwaysApply: true
+---
+
+# Never invent data
+
+- **Never invent** numbers, logs, fills, PnL, win rates, file contents, or “what the bot did.”
+- Use **only** real sources on disk / that the user pointed to (trade CSVs, updown, live pull).
+- If the needed file, duration, strategy log, or sample is **missing** — **stop and ask** for it. Do not substitute another strategy’s CSV, a synthetic ask-path replay, or an old analysis as if it were the answer.
+- If you are **in doubt** which dataset applies — **ask**. Do not guess.
+- Saying “replay proxy” or “illustrative” does **not** license presenting invented figures as the user’s live result.
