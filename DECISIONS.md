@@ -2,21 +2,26 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-01 — FIX: face cover when winner ask is empty
+## 2026-12-01 — IMPLEMENTED: late cover is sized (not face×N)
 
-Live `08:30` 5m: ladder 40→60 worked; face cover never fired. Delta log showed
-Up ask empty from ~176s in (`@/1`) while BTC +0.3% Up / Down@1¢ — `_clear_winner`
-required ask>0 and returned None. Now lift at **1−loser** when winner book empty.
+Face×N at 99¢ locked ~full loser loss. Late cover now sizes
+`Q = ceil(held_cost / (1−ask))` up to `--cover-cap` (default **200**). Over cap
+or over capital → `cover_too_dear_*` / `cover_no_capital_*` (skip). Empty winner
+ask still prices at **1−loser**; at 99¢ that usually trips too-dear (correct).
 
-## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder + face-value cover
+## 2026-12-01 — FIX: cover when winner ask is empty
 
-Replaced early 1−P reprice and half-window sized cover with:
+Live `08:30` 5m: ladder 40→60 worked; cover never fired. Delta log showed Up ask
+empty (`@/1`) while BTC +0.3% Up / Down@1¢. Lift price uses **1−loser** when
+winner book empty (then sized / too-dear gate).
+
+## 2026-12-01 — IMPLEMENTED: preopen @40 + late ladder + cover
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
-2. Still one-sided with ≤`--ladder-start-pct` left (default **40%** = 120s on 5m):
-   step open leg **45→50→55→60** (`--ladder-top`) on a fixed interval.
-3. Still one-sided with ≤`--face-cover-pct` left (default **10%** = 30s on 5m):
-   buy **winner ×N at ask** (face value — not sized cover). No sell / no both-way.
+2. Still one-sided with ≤`--ladder-start-pct` left (default **40%**): ladder
+   open leg **45→50→55→60** (`--ladder-top`).
+3. Still one-sided with ≤`--face-cover-pct` left (default **10%**): **sized**
+   winner cover (see above). No sell / no both-way.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
 

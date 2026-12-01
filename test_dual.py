@@ -920,9 +920,9 @@ def test_preopen_dual_ladder_steps_open_leg(tmp):
     assert next(o for o in state.orders if o.side == "Down").price == 0.50
 
 
-def test_preopen_dual_face_cover_same_n(tmp):
-    """≤30s left still one-sided → buy winner ×N at ask (not sized cover)."""
-    sim = new_preopen_sim(tmp)
+def test_preopen_dual_sized_cover_breakeven(tmp):
+    """≤30s left still one-sided → buy Q=ceil(cost/(1−ask)) winner (not ×N)."""
+    sim = new_preopen_sim(tmp)  # 8 @ 40¢ → cost $3.20; ask 80¢ → Q=ceil(3.20/0.20)=16
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.55, 0.38, seconds_to_open=200)  # Down fills @40
@@ -933,8 +933,10 @@ def test_preopen_dual_face_cover_same_n(tmp):
     sim.on_tick(next_start + 275, 0.80, 0.20, btc=btc_up, ptb=ptb)  # 25s left
     assert state.preopen_defended
     hedge = next(o for o in state.orders if o.kind == "hedge")
-    assert hedge.side == "Up" and hedge.contracts == 8 and hedge.filled
-    assert state.action_reason.startswith("face_cover_up_80c_x8_")
+    assert hedge.side == "Up" and hedge.contracts == 16 and hedge.filled
+    assert state.action_reason.startswith("cover_up_80c_x16_")
+    row = sim.settle(state, "Up", 100.0, 100.2, None)
+    assert float(row["pnl"]) >= -0.01  # break-even before tiny rounding/fees
 
 
 def test_preopen_dual_rest_fills_after_open(tmp):
@@ -995,24 +997,22 @@ def test_preopen_dual_no_probe_places_fallback(tmp):
     assert len(state.orders) == 2
 
 
-def test_preopen_dual_face_cover_empty_winner_ask_uses_complement(tmp):
-    """Live 08:30: Up ask went empty (@/1) — face cover lifts at 1−loser (99¢)."""
-    sim = new_preopen_sim(tmp)
+def test_preopen_dual_cover_too_dear_at_99_skips(tmp):
+    """Empty winner ask → 99¢ complement; need Q>cap → skip (no face×N)."""
+    sim = new_preopen_sim(tmp)  # cost $3.20 @99¢ → need 320 > cap 200
+    assert sim.cover_cap == 200
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.55, 0.38, seconds_to_open=100)
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     ptb, btc_up = 100.0, 100.20
-    sim.on_tick(next_start + 280, 0.0, 0.01, btc=btc_up, ptb=ptb)  # Up book empty
-    assert state.preopen_defended
-    hedge = next(o for o in state.orders if o.kind == "hedge")
-    assert hedge.side == "Up" and hedge.contracts == 8 and hedge.filled
-    assert abs(hedge.fill_price - 0.99) < 1e-9
-    assert state.action_reason.startswith("face_cover_up_99c_x8_")
+    sim.on_tick(next_start + 280, 0.0, 0.01, btc=btc_up, ptb=ptb)
+    assert not getattr(state, "preopen_defended", False)
+    assert "cover_too_dear_up_99c_" in (state.action_reason or "")
 
 
-def test_preopen_dual_no_face_cover_when_both_asks_missing(tmp):
+def test_preopen_dual_no_cover_when_both_asks_missing(tmp):
     """No inventing a price if both books are empty."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
@@ -2134,13 +2134,13 @@ def main():
             test_preopen_dual_both_fill_hold,
             test_preopen_dual_only_one_side_no_early_reprice,
             test_preopen_dual_ladder_steps_open_leg,
-            test_preopen_dual_face_cover_same_n,
+            test_preopen_dual_sized_cover_breakeven,
             test_preopen_dual_rest_fills_after_open,
             test_preopen_dual_handoff_and_next_probe,
             test_preopen_dual_mismatch_places_fallback_keeps_next_probe,
             test_preopen_dual_no_probe_places_fallback,
-            test_preopen_dual_face_cover_empty_winner_ask_uses_complement,
-            test_preopen_dual_no_face_cover_when_both_asks_missing,
+            test_preopen_dual_cover_too_dear_at_99_skips,
+            test_preopen_dual_no_cover_when_both_asks_missing,
             test_preopen_dual_maker_rebate_on_both_fill,
             test_gap_dual_places_on_proper_loser_dip,
             test_gap_dual_both_fill_settle_edge,

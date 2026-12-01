@@ -785,10 +785,11 @@ class Dashboard:
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
                     f"ladder≤{getattr(sim, 'ladder_start_pct', 40):.0f}% left →"
                     f"{getattr(sim, 'ladder_top_cents', 60)}¢ · "
-                    f"face≤{getattr(sim, 'face_cover_pct', 10):.0f}% left"
+                    f"cover≤{getattr(sim, 'face_cover_pct', 10):.0f}% left "
+                    f"cap{getattr(sim, 'cover_cap', 200)}"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · no ladder/face · defend off")
+                skip = (f"rest both @{sim.limit_cents}¢ · no ladder/cover · defend off")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"

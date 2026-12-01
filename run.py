@@ -583,7 +583,7 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 40¢) on the *next* market "
-                             "from current open; no early 1−P; late ladder + face-value winner cover "
+                             "from current open; no early 1−P; late ladder + sized winner cover "
                              "(see --preopen-defend); keep resting till end. "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
@@ -685,18 +685,21 @@ def parse_args():
     parser.add_argument("--farm-win", type=int, default=90, metavar="CENTS",
                         help="Farm dual: winner ask ≥ this (default 90).")
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
-                        help="Preopen: one-sided late ladder + face-value winner buy (default on).")
+                        help="Preopen: one-sided late ladder + sized winner cover (default on).")
     parser.add_argument("--defend-delta", type=float, default=0.0, metavar="PCT",
-                        help="Preopen face-cover: |BTC Δ| above this picks winner; 0 = any move, "
+                        help="Preopen cover: |BTC Δ| above this picks winner; 0 = any move, "
                              "else higher ask (default 0).")
     parser.add_argument("--ladder-start-pct", type=float, default=40.0, metavar="PCT",
                         help="Preopen: start ladder when this %% of window or less remains "
                              "(default 40 = 120s left on 5m).")
     parser.add_argument("--face-cover-pct", type=float, default=10.0, metavar="PCT",
-                        help="Preopen: buy winner ×N at ask when this %% or less remains "
+                        help="Preopen: sized-cover winner when this %% or less remains "
                              "(default 10 = 30s left on 5m).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
+    parser.add_argument("--cover-cap", type=int, default=200, metavar="N",
+                        help="Preopen: max winner contracts for sized cover "
+                             "(default 200; over → skip too-dear).")
 
     parser.add_argument("--scalp-streak", type=int, default=None, metavar="N",
                         help="Scalp: exact streak length to fade (buy other side). "
@@ -1066,6 +1069,8 @@ def main():
         pre_common["stop_loss_seconds"] = 0
         pre_common["cancel_left_pct"] = 0.0
         pre_common["savior_left_pct"] = 0.0
+        if args.cover_cap < 1:
+            raise SystemExit("--cover-cap must be >= 1")
         sim = PreopenDualSim(
             *sim_args, **pre_common,
             defend=args.preopen_defend,
@@ -1073,6 +1078,7 @@ def main():
             ladder_start_pct=args.ladder_start_pct,
             face_cover_pct=args.face_cover_pct,
             ladder_top_cents=args.ladder_top,
+            cover_cap=args.cover_cap,
         )
     elif strategy == "gap_dual":
         if not 1 <= args.gap_lose <= 49:
