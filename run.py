@@ -1143,11 +1143,6 @@ def main():
         sim.load_history(trades_file)
     elif strategy == "scalp" and hasattr(sim, "load_history"):
         sim.load_history(trades_file)
-    # Dual occurrence meter: seed from this strategy's trades (and legacy dual file if any).
-    if "dual" in strategy or strategy == "regime":
-        sim.load_dual_occurrence(trades_file)
-        if strategy in STRATEGIES and trades_file != dual_trades_file:
-            sim.load_dual_occurrence(dual_trades_file)
     print(f"[cfg] Predict.fun {strategy} | coin={coin} | duration={duration}m | Chainlink feed {feed_id}")
     print(sim.summarize())
     print(f"[files] updown={updown_file} | trades={trades_file}")

@@ -30,12 +30,24 @@ def lookback_for_duration(duration_minutes: int) -> int:
 
 
 def _cents(value):
+    """Parse ask price to cents. ``1¢`` → 1; ``0.30`` / 0.30 → 30; bare ``30`` → 30."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw or raw.upper() in ("N/A", "NA", "NONE", "INF", "INFINITY"):
+        return None
+    had_cent = "¢" in raw
+    s = raw.replace("¢", "").replace("$", "").replace(",", "").strip()
     try:
-        v = float(str(value).replace("¢", "").replace(",", "").strip())
+        v = float(s)
     except (TypeError, ValueError):
         return None
-    if v <= 1.5:  # stored as 0–1 fraction
-        v *= 100
+    if had_cent:
+        return v
+    # Live state / trades sometimes store 0–1 fractions (0.30 = 30¢). Do not treat
+    # integer "1" from "1¢" (already handled) or bare cents like 30 as fractions.
+    if 0 < v <= 1.0:
+        return v * 100
     return v
 
 
@@ -97,8 +109,26 @@ class DualOccurrence:
     def record_bool(self, window_start: int, is_dual: bool):
         self.flags[int(window_start)] = bool(is_dual)
 
+    def load_updown(self, path: str) -> int:
+        """Seed from updown CSV (``Time stamp``, ``lowest_up``, ``lowest_down``)."""
+        if not path or not os.path.isfile(path):
+            return 0
+        n = 0
+        with open(path, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                try:
+                    start = int(float(row.get("Time stamp") or row.get("window_start")))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                before = len(self.flags)
+                self.record(start, row.get("lowest_up"), row.get("lowest_down"))
+                if len(self.flags) > before:
+                    n += 1
+        self.refresh()
+        return n
+
     def load_trades(self, path: str) -> int:
-        """Seed from a trades CSV (lowest_up / lowest_down columns)."""
+        """Optional seed from a trades CSV (lowest_up / lowest_down columns)."""
         if not path or not os.path.isfile(path):
             return 0
         n = 0
@@ -110,9 +140,8 @@ class DualOccurrence:
                     continue
                 if start in self.flags:
                     continue
-                up, dn = row.get("lowest_up"), row.get("lowest_down")
                 before = len(self.flags)
-                self.record(start, up, dn)
+                self.record(start, row.get("lowest_up"), row.get("lowest_down"))
                 if len(self.flags) > before:
                     n += 1
         self.refresh()

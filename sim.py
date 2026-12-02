@@ -698,6 +698,8 @@ class BaseSim:
         """Load official window prices into the shared price-structure trend."""
         outcomes = self.price_structure.load_updown(path)
         self.stick_regime.load_updown(path)
+        self.dual_occurrence.set_limit(self.limit_cents)
+        self.dual_occurrence.load_updown(path)
         return outcomes
 
     def refresh_stick(self, now_ts=None, live_price=None):
@@ -708,11 +710,6 @@ class BaseSim:
         """Rolling dual count/intensity (both sides ≤ limit)."""
         self.dual_occurrence.set_limit(self.limit_cents)
         return self.dual_occurrence.refresh(now_ts=now_ts, live_dual=live_dual)
-
-    def load_dual_occurrence(self, path=None):
-        """Seed dual flags from trades CSV (defaults to this sim's trades_file)."""
-        self.dual_occurrence.set_limit(self.limit_cents)
-        return self.dual_occurrence.load_trades(path or self.trades_file)
 
     def move_stats(self, window_start, streak_len=0):
         return self.price_structure.move_stats(window_start, streak_len)

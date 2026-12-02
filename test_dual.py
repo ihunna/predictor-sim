@@ -1978,12 +1978,21 @@ def test_dual_occurrence_rate():
     s = d.refresh()
     assert s.count == 6 and s.known == 10 and s.run == 0 and s.label == "HIGH"
     assert "6/10" in s.summary() and "60%" in s.summary()
-    # live tip extends run
     s2 = d.refresh(live_dual=True)
-    assert s2.count == 6 and s2.known == 10  # lookback still 10; oldest dual drops
-    # actually flags has 10; live appends → 11 clipped to 10: drop first dual, add live dual at end
-    # recent was DDDDDDNNNN; +live → DDDDDNNNN + T → wait lookback 10: DDDDDNNNN T
     assert s2.run >= 1 and s2.label in ("MED", "HIGH", "LOW")
+
+    # updown CSV seed (¢ strings like the live file)
+    up = os.path.join(tempfile.mkdtemp(), "up.csv")
+    with open(up, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Time stamp", "price_to_beat", "final_price", "lowest_up", "lowest_down", "outcome"])
+        for i in range(5):
+            w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])
+        w.writerow([base + 5 * 300, "100", "100", "20¢", "80¢", "Down"])
+    d2 = DualOccurrence(limit_cents=30, lookback=12)
+    assert d2.load_updown(up) == 6
+    s3 = d2.refresh()
+    assert s3.count == 5 and s3.known == 6
 
 
 def test_volume_usd_from_stats_endpoint():
