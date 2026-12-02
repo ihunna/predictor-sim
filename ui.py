@@ -473,51 +473,52 @@ class Dashboard:
                         )
             parts.append(struct_line)
 
-            parts.append(Text(""))
-            # UTC-day stick vs chop detector (own body line — panel title truncates).
-            stick_line = Text()
-            stick_line.append("Stick ", style="dim")
-            stick = getattr(sim, "stick_regime", None)
-            last = getattr(stick, "last", None) if stick is not None else None
-            stick_tag = (state.stick_tag or (last.tag if last else "") or "").strip()
-            unlocked = bool(state.stick_unlocked) if state.stick_tag else bool(
-                getattr(stick, "unlocked", False) if stick is not None else False)
-            values = ""
-            if last is not None and hasattr(last, "values"):
-                values = last.values()
-            elif state.stick_summary:
-                values = state.stick_summary
-            if stick_tag:
-                tag_style = (
-                    "bold green" if stick_tag == "HARD_STICK"
-                    else "bold cyan" if stick_tag == "SOFT_STICK"
-                    else "bold red" if stick_tag == "RETURN_CHOP"
-                    else "bold yellow"
-                )
-                stick_line.append(stick_tag, style=tag_style)
-                stick_line.append("  ", style="dim")
-                stick_line.append("UNLOCK" if unlocked else "LOCK",
-                                  style="bold green" if unlocked else "bold red")
-                if last is not None and hasattr(last, "net_s"):
-                    side = "↓" if last.net_s < -1e-9 else "↑" if last.net_s > 1e-9 else "·"
-                    net_style = ("bold green" if last.net_s > 1e-9
-                                 else "bold red" if last.net_s < -1e-9 else "bold")
+            if sim.strategy == "against":
+                parts.append(Text(""))
+                # UTC-day stick vs chop detector (against MAIN only).
+                stick_line = Text()
+                stick_line.append("Stick ", style="dim")
+                stick = getattr(sim, "stick_regime", None)
+                last = getattr(stick, "last", None) if stick is not None else None
+                stick_tag = (state.stick_tag or (last.tag if last else "") or "").strip()
+                unlocked = bool(state.stick_unlocked) if state.stick_tag else bool(
+                    getattr(stick, "unlocked", False) if stick is not None else False)
+                values = ""
+                if last is not None and hasattr(last, "values"):
+                    values = last.values()
+                elif state.stick_summary:
+                    values = state.stick_summary
+                if stick_tag:
+                    tag_style = (
+                        "bold green" if stick_tag == "HARD_STICK"
+                        else "bold cyan" if stick_tag == "SOFT_STICK"
+                        else "bold red" if stick_tag == "RETURN_CHOP"
+                        else "bold yellow"
+                    )
+                    stick_line.append(stick_tag, style=tag_style)
                     stick_line.append("  ", style="dim")
-                    stick_line.append(f"{side}net={last.net_s:+.2f}%", style=net_style)
-                    if last.bars >= 8:
-                        stick_line.append(
-                            f"  eff={100 * last.eff:.1f}% gb={100 * last.giveback:.0f}% "
-                            f"stick={100 * last.stick:.0f}% whip={last.whip_h:.2f}/h",
-                            style="bold",
-                        )
-                    else:
-                        stick_line.append(f"  (warming {last.bars}/8 bars)", style="dim")
-                elif values:
-                    stick_line.append("  ", style="dim")
-                    stick_line.append(values, style="bold")
-            else:
-                stick_line.append("--", style="dim")
-            parts.append(stick_line)
+                    stick_line.append("UNLOCK" if unlocked else "LOCK",
+                                      style="bold green" if unlocked else "bold red")
+                    if last is not None and hasattr(last, "net_s"):
+                        side = "↓" if last.net_s < -1e-9 else "↑" if last.net_s > 1e-9 else "·"
+                        net_style = ("bold green" if last.net_s > 1e-9
+                                     else "bold red" if last.net_s < -1e-9 else "bold")
+                        stick_line.append("  ", style="dim")
+                        stick_line.append(f"{side}net={last.net_s:+.2f}%", style=net_style)
+                        if last.bars >= 8:
+                            stick_line.append(
+                                f"  eff={100 * last.eff:.1f}% gb={100 * last.giveback:.0f}% "
+                                f"stick={100 * last.stick:.0f}% whip={last.whip_h:.2f}/h",
+                                style="bold",
+                            )
+                        else:
+                            stick_line.append(f"  (warming {last.bars}/8 bars)", style="dim")
+                    elif values:
+                        stick_line.append("  ", style="dim")
+                        stick_line.append(values, style="bold")
+                else:
+                    stick_line.append("--", style="dim")
+                parts.append(stick_line)
 
             parts.append(Text(""))
             price_line = Text()

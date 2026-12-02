@@ -193,17 +193,16 @@ class StickRegime:
             }
 
     def _bars_for_day(self, day: str) -> list[dict]:
-        out = [b for b in self.bars.values() if utc_day_key(b["ts"]) == day]
+        # Snapshot values: settle thread may record() while the UI tick refreshes.
+        out = [b for b in list(self.bars.values()) if utc_day_key(b["ts"]) == day]
         out.sort(key=lambda x: x["ts"])
         return out
 
     def refresh(self, now_ts: int | None = None, live_price: float | None = None) -> StickMetrics | None:
         """Recompute metrics for the current (or given) UTC day; update unlock latch."""
         if now_ts is None:
-            if self.bars:
-                now_ts = max(self.bars)
-            else:
-                now_ts = int(datetime.now(timezone.utc).timestamp())
+            keys = list(self.bars)
+            now_ts = max(keys) if keys else int(datetime.now(timezone.utc).timestamp())
         day = utc_day_key(now_ts)
         if self._day != day:
             self._day = day
