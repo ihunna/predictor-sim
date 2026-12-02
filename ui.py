@@ -526,6 +526,7 @@ class Dashboard:
                 dual_line.append("Dual ", style="dim")
                 known = state.dual_known
                 label = (state.dual_label or "").strip()
+                strength = getattr(state, "dual_max_run", 0) or 0
                 if not known:
                     dual = getattr(sim, "dual_occurrence", None)
                     last_d = getattr(dual, "last", None) if dual is not None else None
@@ -535,20 +536,27 @@ class Dashboard:
                         state.dual_count = last_d.count
                         state.dual_rate = last_d.rate
                         state.dual_run = last_d.run
+                        strength = last_d.max_run
+                        state.dual_max_run = strength
                 if known > 0:
+                    need = getattr(sim, "dual_run_need", 0) or 0
+                    lookback = getattr(sim, "dual_run_windows", known) or known
                     label_style = (
                         "bold green" if label == "HIGH"
                         else "bold yellow" if label == "MED"
                         else "bold red" if label == "LOW"
                         else "bold dim"
                     )
+                    # Intensity = longest consecutive dual streak in last M windows.
                     dual_line.append(
-                        f"{state.dual_count}/{known}  {100 * state.dual_rate:.0f}%  ",
+                        f"strength {strength}/{lookback}  ",
                         style="bold",
                     )
                     dual_line.append(label or "—", style=label_style)
                     if state.dual_run > 0:
-                        dual_line.append(f"  run {state.dual_run}", style="bold")
+                        dual_line.append(f"  tip {state.dual_run}", style="dim")
+                    if need > 0:
+                        dual_line.append(f"  need≥{need}", style="dim")
                 else:
                     dual_line.append("--", style="dim")
                 parts.append(dual_line)
@@ -869,19 +877,27 @@ class Dashboard:
                       if sim.cancel_left_pct > 0 else "no cancel")
             savior = (sim.savior_summary_text() if hasattr(sim, "savior_summary_text")
                       else "no savior")
-            skip = f"both @{sim.limit_cents}¢ when structure={need} · {cancel} · {savior}"
+            run_gate = (
+                f"dual strength≥{sim.dual_run_need}/{sim.dual_run_windows}"
+                if getattr(sim, "dual_run_need", 0) > 0 else "no dual-strength gate"
+            )
+            skip = f"both @{sim.limit_cents}¢ when structure={need} · {cancel} · {savior} · {run_gate}"
             skip += _struct_rsi_now()
             if state is not None and state.action:
                 skip += f" · {state.action}"
         elif sim.strategy == "preopen_dual":
+            run_gate = (
+                f" · dual strength≥{sim.dual_run_need}/{sim.dual_run_windows}"
+                if getattr(sim, "dual_run_need", 0) > 0 else ""
+            )
             if getattr(sim, "defend", True):
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
                     f"ladder from fill every {getattr(sim, 'ladder_step_seconds', 10):.0f}s →"
-                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover"
+                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover{run_gate}"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off")
+                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off{run_gate}")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"

@@ -1959,29 +1959,48 @@ def test_stick_regime_classify_and_latch(tmp):
 
 
 def test_dual_occurrence_rate():
-    """Rolling both-sides-cheap count + intensity labels; duration lookbacks 12/8/4."""
-    from dual_occurrence import DualOccurrence, lookback_for_duration
+    """Intensity = longest consecutive dual streak in last 12."""
+    from dual_occurrence import (
+        DualOccurrence, lookback_for_duration, lookback_for_hours,
+        skip_reason_for_run, _cents,
+    )
 
     assert lookback_for_duration(5) == 12
-    assert lookback_for_duration(15) == 8
-    assert lookback_for_duration(60) == 4
+    assert lookback_for_duration(15) == 12
+    assert lookback_for_duration(60) == 12
+    assert lookback_for_hours(1.0, 5) == 12
     assert DualOccurrence(30, duration_minutes=5).lookback == 12
-    assert DualOccurrence(30, duration_minutes=15).lookback == 8
-    assert DualOccurrence(30, duration_minutes=60).lookback == 4
 
-    d = DualOccurrence(limit_cents=30, lookback=10)
+    d = DualOccurrence(limit_cents=30, lookback=12, need=2)
     base = START
     for i in range(6):
-        d.record(base + i * 300, 0.25, 0.28)  # dual (fractions ok)
-    for i in range(6, 10):
+        d.record(base + i * 300, 0.25, 0.28)  # dual
+    for i in range(6, 12):
         d.record(base + i * 300, 0.25, 0.80)  # not dual
     s = d.refresh()
-    assert s.count == 6 and s.known == 10 and s.run == 0 and s.label == "HIGH"
-    assert "6/10" in s.summary() and "60%" in s.summary()
-    s2 = d.refresh(live_dual=True)
-    assert s2.run >= 1 and s2.label in ("MED", "HIGH", "LOW")
+    assert s.count == 6 and s.known == 12 and s.run == 0
+    assert s.strength == 6 and s.label == "HIGH"  # ≥4 consecutive
+    assert skip_reason_for_run(s, 2) is None
+    assert skip_reason_for_run(s, 7)
 
-    # updown CSV seed (¢ strings like the live file)
+    # strength 3 → MED
+    d2 = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    for i in range(9):
+        d2.record(base + i * 300, 0.80, 0.80)
+    for i in range(9, 12):
+        d2.record(base + i * 300, 0.20, 0.20)
+    s2 = d2.refresh()
+    assert s2.strength == 3 and s2.run == 3 and s2.label == "MED"
+
+    # strength 1 → LOW
+    d3 = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    for i in range(12):
+        dual = (i == 11)
+        d3.record(base + i * 300, 0.20 if dual else 0.80, 0.20 if dual else 0.80)
+    s3 = d3.refresh()
+    assert s3.strength == 1 and s3.label == "LOW"
+    assert skip_reason_for_run(s3, 2)
+
     up = os.path.join(tempfile.mkdtemp(), "up.csv")
     with open(up, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
@@ -1989,10 +2008,40 @@ def test_dual_occurrence_rate():
         for i in range(5):
             w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])
         w.writerow([base + 5 * 300, "100", "100", "20¢", "80¢", "Down"])
-    d2 = DualOccurrence(limit_cents=30, lookback=12)
-    assert d2.load_updown(up) == 6
-    s3 = d2.refresh()
-    assert s3.count == 5 and s3.known == 6
+    d4 = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    assert d4.load_updown(up) == 6
+    s4 = d4.refresh()
+    assert s4.count == 5 and s4.strength == 5 and s4.label == "HIGH"
+
+    assert _cents("1¢") == 1.0 and _cents(0.30) == 30.0 and _cents("30") == 30.0
+
+
+def test_dual_rate_gate_skips_low(tmp):
+    """Skip when consecutive-dual strength < need."""
+    sim = DualSim("btc", 5, 30, 8, None, os.path.join(tmp, "trades.csv"), 100.0, "default",
+                  dual_run_need=2, dual_run_windows=12, cancel_left_pct=0.0, savior_left_pct=0.0)
+    assert sim.dual_rate_skip_reason(now_ts=START)  # warming
+    # Isolated singles → strength 1 → skip
+    for i in range(12):
+        dual = (i % 2 == 0)
+        sim.dual_occurrence.record(
+            START - (12 - i) * 300,
+            0.20 if dual else 0.80,
+            0.20 if dual else 0.80,
+        )
+    reason = sim.dual_rate_skip_reason(now_ts=START)
+    assert reason and "dual_strength" in reason
+    # Two consecutive → strength≥2 → trade
+    sim.dual_occurrence.record(START - 600, 0.20, 0.20)
+    sim.dual_occurrence.record(START - 300, 0.20, 0.20)
+    assert sim.dual_rate_skip_reason(now_ts=START) is None
+    sim2 = DualSim("btc", 5, 30, 8, None, os.path.join(tmp, "t2.csv"), 100.0, "default",
+                   dual_run_need=0, cancel_left_pct=0.0)
+    assert sim2.dual_rate_skip_reason(now_ts=START) is None
+    gap = GapDualSim("btc", 5, 1, 8, None, os.path.join(tmp, "g.csv"), 100.0, "default",
+                     dual_run_need=2)
+    assert gap.dual_detect_cents == 30
+    assert gap.limit_cents == 1
 
 
 def test_volume_usd_from_stats_endpoint():
@@ -2291,6 +2340,9 @@ def main():
         print("✅ test_against_trades_path_per_filter")
         test_dual_occurrence_rate()
         print("✅ test_dual_occurrence_rate")
+        with tempfile.TemporaryDirectory() as tmp:
+            test_dual_rate_gate_skips_low(tmp)
+        print("✅ test_dual_rate_gate_skips_low")
         test_volume_usd_from_stats_endpoint()
         print("✅ test_volume_usd_from_stats_endpoint")
     print("All tests passed")

@@ -72,9 +72,13 @@ class PreopenDualSim(BaseSim):
             f"then every {self.ladder_step_seconds:.0f}s; no cover"
             if self.defend and rungs else "; ladder off"
         )
+        dual_gate = (
+            f"; dual strength≥{self.dual_run_need}/{self.dual_run_windows}"
+            if self.dual_run_need > 0 else ""
+        )
         return (
             f"Preopen dual: rest both @{self.limit_cents}¢ x{self.contracts} on next market"
-            f"{rebate}{ladder}; no early 1−P reprice; keep resting till end "
+            f"{rebate}{ladder}{dual_gate}; no early 1−P reprice; keep resting till end "
             f"| capital ${self.capital:.2f} ({self.capital_source})"
         )
 
@@ -104,6 +108,9 @@ class PreopenDualSim(BaseSim):
 
         if not self._probe_placed:
             if up_ask <= 0 or down_ask <= 0:
+                return
+            # Do not rest on next market when Dual intensity is LOW/NONE.
+            if self.dual_rate_skip_reason():
                 return
             self._probe_orders = [
                 Order("Up", "main", self.limit, self.contracts, seconds_to_open, fresh=False),

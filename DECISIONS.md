@@ -2,6 +2,18 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-02 — TWEAK: Dual intensity = consecutive streak in last 12
+
+Take last **12** windows. Intensity / strength = longest streak of consecutive
+both-cheap duals in that span (more consecutive → stronger). Labels: NONE=0,
+LOW=1, MED=2–3, HIGH≥4. Gate: skip unless strength ≥ `--dual-run-need` (default 2).
+CLI: `--dual-run-windows` (default 12), `--dual-run-need`, optional `--dual-run-hours`.
+
+## 2026-12-02 — IMPLEMENTED: dual strategies skip when Dual strength low
+
+`dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when consecutive-dual
+strength &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
+
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
 One-sided ladder starts **immediately** on first fill (incl. preopen): first rung

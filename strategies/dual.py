@@ -41,9 +41,13 @@ class DualSim(BaseSim):
             if self.cancel_left_pct > 0 else "never cancel"
         )
         savior = self.savior_summary_text()
+        dual_gate = (
+            f"dual strength≥{self.dual_run_need} (max consec in last {self.dual_run_windows})"
+            if self.dual_run_need > 0 else "no dual-strength gate"
+        )
         return (
             f"Dual: both @{self.limit_cents}¢ x{self.contracts} when {gate} "
-            f"({cancel}; {savior}; no Δ / enter-after / skew) "
+            f"({cancel}; {savior}; {dual_gate}; no Δ / enter-after / skew) "
             f"| capital ${self.capital:.2f} ({self.capital_source})"
         )
 

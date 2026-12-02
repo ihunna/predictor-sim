@@ -24,6 +24,8 @@ class FarmDualSim(BaseSim):
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
+        # Order --limit is ¢ below ask (often 1); Dual rate still uses a both-cheap detect.
+        kwargs.setdefault("dual_detect_cents", 30)
         super().__init__(*args, **kwargs)
         self.below_cents = max(1, int(self.limit_cents))
         self.lose_max_cents = max(1, min(49, int(lose_max_cents)))

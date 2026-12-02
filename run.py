@@ -16,6 +16,7 @@ import threading
 import time
 
 from logs import format_lowest_cents, format_time, log_to_csv
+from dual_occurrence import DEFAULT_RUN_NEED, lookback_for_hours
 from sim import last_capital_after, last_reloaded_total
 from btc_atr import ATR_HOURS, HourlyAtr
 from strategies import (
@@ -203,6 +204,8 @@ def _structure_gate_reason(sim, state, prev_move):
 def decide_dual(ui, sim, state, prev_move):
     """Refresh structure/RSI (always logged); optional require_structure skip; else place both limits."""
     reason, streak = _structure_gate_reason(sim, state, prev_move)
+    if not reason:
+        reason = sim.dual_rate_skip_reason(now_ts=state.window_start)
     sim.resolve_decision(state, reason)
     if reason:
         message = f"[skip] Skipping dual ({reason}; {streak}): logging this window without trading."
@@ -214,31 +217,47 @@ def decide_dual(ui, sim, state, prev_move):
 def decide_preopen_dual(ui, sim, state, prev_move):
     """Orders were handed off from the prior window's next-probe; release the hold."""
     _fill_structure(sim, state, prev_move)
+    reason = sim.dual_rate_skip_reason(now_ts=state.window_start)
+    if reason:
+        # Keep any already-filled inventory; drop resting legs in a low-dual regime.
+        state.orders = [o for o in state.orders if o.filled]
+        sim.resolve_decision(state, reason)
+        message = (f"[skip] Skipping preopen dual ({reason}): logging this window without trading.")
+        ui.prev_move_known(state, prev_move, message)
+        return
     sim.resolve_decision(state)
-    reason = state.action_reason or "preopen_none"
+    fill_reason = state.action_reason or "preopen_none"
     open_n = sum(1 for o in state.orders if not o.filled)
-    message = (f"Preopen dual ({reason}): both @{sim.limit_cents}¢ x{sim.contracts} "
+    message = (f"Preopen dual ({fill_reason}): both @{sim.limit_cents}¢ x{sim.contracts} "
                f"from prior probe (ladder if one-sided); {open_n} leg(s) resting · probing next.")
     ui.prev_move_known(state, prev_move, message)
 
 
 def decide_gap_dual(ui, sim, state, prev_move):
-    """No pre-gate; wait for a proper loser dip, then rest the 1¢-gap pair."""
+    """Dual-rate gate; then wait for a proper loser dip and rest the 1¢-gap pair."""
     _fill_structure(sim, state, prev_move)
-    sim.resolve_decision(state)
-    message = (f"Gap dual: wait for a proper loser dip (ask ≤{sim.lose_max_cents}¢), "
-               f"then rest loser @{sim.below_cents}¢ below ask + winner-side @(1−loser_ask) "
-               f"(99¢ pair) x{sim.contracts}.")
+    reason = sim.dual_rate_skip_reason(now_ts=state.window_start)
+    sim.resolve_decision(state, reason)
+    if reason:
+        message = f"[skip] Skipping gap dual ({reason}): logging this window without trading."
+    else:
+        message = (f"Gap dual: wait for a proper loser dip (ask ≤{sim.lose_max_cents}¢), "
+                   f"then rest loser @{sim.below_cents}¢ below ask + winner-side @(1−loser_ask) "
+                   f"(99¢ pair) x{sim.contracts}.")
     ui.prev_move_known(state, prev_move, message)
 
 
 def decide_farm_dual(ui, sim, state, prev_move):
-    """No pre-gate; wait for a decided book, then sequential 99¢ pair for LP farming."""
+    """Dual-rate gate; then wait for a decided book and sequential 99¢ pair."""
     _fill_structure(sim, state, prev_move)
-    sim.resolve_decision(state)
-    message = (f"Farm dual: wait decided (loser ≤{sim.lose_max_cents}¢ & winner ≥{sim.win_min_cents}¢), "
-               f"buy loser @{sim.below_cents}¢ below ask, then winner @(99¢−fill) "
-               f"x{sim.contracts}.")
+    reason = sim.dual_rate_skip_reason(now_ts=state.window_start)
+    sim.resolve_decision(state, reason)
+    if reason:
+        message = f"[skip] Skipping farm dual ({reason}): logging this window without trading."
+    else:
+        message = (f"Farm dual: wait decided (loser ≤{sim.lose_max_cents}¢ & winner ≥{sim.win_min_cents}¢), "
+                   f"buy loser @{sim.below_cents}¢ below ask, then winner @(99¢−fill) "
+                   f"x{sim.contracts}.")
     ui.prev_move_known(state, prev_move, message)
 
 
@@ -520,14 +539,16 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
                     state.against_need_streak = AGAINST_OTHER_STREAK
         if "dual" in getattr(sim, "strategy", "") or getattr(sim, "strategy", "") == "regime":
             live_dual = None
+            detect = getattr(sim, "dual_detect_cents", sim.limit_cents)
             if 0 < state.lowest_up <= 1.0 and 0 < state.lowest_down <= 1.0:
-                live_dual = (state.lowest_up * 100 <= sim.limit_cents + 1e-9
-                             and state.lowest_down * 100 <= sim.limit_cents + 1e-9)
+                live_dual = (state.lowest_up * 100 <= detect + 1e-9
+                             and state.lowest_down * 100 <= detect + 1e-9)
             dual = sim.refresh_dual_occurrence(now_ts=int(now), live_dual=live_dual)
             state.dual_count = dual.count
             state.dual_known = dual.known
             state.dual_rate = dual.rate
             state.dual_run = dual.run
+            state.dual_max_run = dual.max_run
             state.dual_label = dual.label
             state.dual_summary = dual.summary()
         if probe_next:
@@ -700,6 +721,16 @@ def parse_args():
     parser.add_argument("--dual-structure", default="", metavar="NAME",
                         help="Dual and scalp: only trade when PriceStructure equals this "
                              "(default empty = any / ungated to gather data; set mixed|up|down to gate).")
+    parser.add_argument("--dual-run-need", type=int, default=None, metavar="N",
+                        help="Dual strategies: min consecutive-dual strength to trade "
+                             f"(longest streak in last M; default {DEFAULT_RUN_NEED}; 0 = off).")
+    parser.add_argument("--dual-run-windows", type=int, default=None, metavar="M",
+                        help="Dual lookback windows for intensity (default 12).")
+    parser.add_argument("--dual-run-hours", type=float, default=None, metavar="T",
+                        help="Optional: set lookback from hours T → M=round(T×60/duration) "
+                             "instead of --dual-run-windows.")
+    parser.add_argument("--min-dual-rate", type=float, default=None, metavar="RATE",
+                        help=argparse.SUPPRESS)  # deprecated; use --dual-run-need
     parser.add_argument("--gap-lose", type=int, default=40, metavar="CENTS",
                         help="Gap dual: ask ≤ this means that side is losing properly (default 40).")
     parser.add_argument("--farm-lose", type=int, default=10, metavar="CENTS",
@@ -918,6 +949,19 @@ def main():
         raise SystemExit("--quiet-max-pct must be >= 0")
     if getattr(args, "dual_structure", "") not in ("", "mixed", "up", "down"):
         raise SystemExit("--dual-structure must be mixed, up, down, or empty")
+    if args.dual_run_need is None:
+        args.dual_run_need = (
+            DEFAULT_RUN_NEED
+            if strategy in ("dual", "preopen_dual", "gap_dual", "farm_dual") else 0
+        )
+    if args.dual_run_need < 0:
+        raise SystemExit("--dual-run-need must be >= 0")
+    if args.dual_run_hours is not None:
+        if args.dual_run_hours <= 0:
+            raise SystemExit("--dual-run-hours must be > 0")
+        args.dual_run_windows = lookback_for_hours(args.dual_run_hours, duration)
+    if args.dual_run_windows is not None and args.dual_run_windows < 1:
+        raise SystemExit("--dual-run-windows must be >= 1")
     if not 0 <= args.cheap_ask < 100:
         raise SystemExit("--cheap-ask must be between 0 and 99")
     if not 2 <= args.pair_cents <= 198:
@@ -1058,6 +1102,8 @@ def main():
                   savior_stall_pct=args.savior_stall_pct,
                   hedge_cents=args.hedge_at, stop_loss_seconds=args.stop_loss_at, stop_loss_live=args.stop_loss_live,
                   stop_loss_min_cents=args.stop_loss_min,
+                  dual_run_need=args.dual_run_need,
+                  dual_run_windows=args.dual_run_windows,
                   reload_to=args.capital if args.reload_to is None else args.reload_to,
                   reloaded_total=last_reloaded_total(
                       trades_file,

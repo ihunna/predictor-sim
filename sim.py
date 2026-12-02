@@ -23,7 +23,7 @@ try:
 except ImportError:  # Windows
     fcntl = None
 
-from dual_occurrence import DualOccurrence
+from dual_occurrence import DualOccurrence, lookback_for_duration, skip_reason_for_run
 from logs import format_time
 from stick_regime import StickRegime
 from structure import PriceStructure
@@ -517,6 +517,7 @@ class WindowState:
     dual_known: int = 0
     dual_rate: float = 0.0
     dual_run: int = 0
+    dual_max_run: int = 0
     dual_label: str = ""
     dual_summary: str = ""
     # Savior exit (one-sided holds): locked once when remaining first hits savior arm.
@@ -625,7 +626,9 @@ class BaseSim:
                  max_prev_move_pct=0.0, cancel_left_pct=67.0, hedge_cents=0, stop_loss_seconds=0, stop_loss_live=False,
                  stop_loss_min_cents=0, reload_to=0.0, reloaded_total=0.0, avg_windows=24, rsi_windows=14,
                  savior_left_pct=0.0, savior_force_left_pct=20.0, savior_stall_pct=10.0,
-                 trade_hours=None, hours_utc_offset=1.0, maker_rebate_pct=0.25):
+                 trade_hours=None, hours_utc_offset=1.0, maker_rebate_pct=0.25,
+                 dual_detect_cents=None, dual_run_need=None, dual_run_windows=None,
+                 min_dual_rate=None):
         # Optional local-time entry window for every strategy: (start_hour,
         # end_hour) wall-clock at UTC+hours_utc_offset; None = trade 24h.
         self.trade_hours = trade_hours
@@ -651,6 +654,18 @@ class BaseSim:
         self.duration = duration
         self.limit = limit_cents / 100.0
         self.limit_cents = limit_cents
+        # Cheap-both threshold for Dual meter (may differ from order limit, e.g. gap/farm @1¢).
+        self.dual_detect_cents = int(
+            limit_cents if dual_detect_cents is None else dual_detect_cents
+        )
+        # N consecutive duals in last M windows → regime ON. 0 need = gate off.
+        self.dual_run_need = int(0 if dual_run_need is None else dual_run_need)
+        if dual_run_windows is not None and int(dual_run_windows) > 0:
+            self.dual_run_windows = int(dual_run_windows)
+        else:
+            self.dual_run_windows = lookback_for_duration(duration)
+        # Deprecated fraction gate (ignored when dual_run_need is set from CLI).
+        self.min_dual_rate = float(0.0 if min_dual_rate is None else min_dual_rate)
         self.contracts = contracts
         self.place_at = place_at
         self.trades_file = trades_file
@@ -660,7 +675,11 @@ class BaseSim:
         self.write_lock = threading.Lock()
         self.price_structure = PriceStructure(duration, avg_windows=avg_windows, rsi_windows=rsi_windows)
         self.stick_regime = StickRegime()
-        self.dual_occurrence = DualOccurrence(limit_cents=limit_cents, duration_minutes=duration)
+        self.dual_occurrence = DualOccurrence(
+            limit_cents=self.dual_detect_cents,
+            lookback=self.dual_run_windows,
+            need=self.dual_run_need,
+        )
 
     @property
     def structure(self):
@@ -698,7 +717,7 @@ class BaseSim:
         """Load official window prices into the shared price-structure trend."""
         outcomes = self.price_structure.load_updown(path)
         self.stick_regime.load_updown(path)
-        self.dual_occurrence.set_limit(self.limit_cents)
+        self.dual_occurrence.set_limit(self.dual_detect_cents)
         self.dual_occurrence.load_updown(path)
         return outcomes
 
@@ -707,9 +726,18 @@ class BaseSim:
         return self.stick_regime.refresh(now_ts=now_ts, live_price=live_price)
 
     def refresh_dual_occurrence(self, now_ts=None, live_dual=None):
-        """Rolling dual count/intensity (both sides ≤ limit)."""
-        self.dual_occurrence.set_limit(self.limit_cents)
+        """Rolling consecutive-dual meter (both sides ≤ dual_detect_cents)."""
+        self.dual_occurrence.set_limit(self.dual_detect_cents)
+        self.dual_occurrence.set_lookback(self.dual_run_windows)
+        self.dual_occurrence.set_need(self.dual_run_need)
         return self.dual_occurrence.refresh(now_ts=now_ts, live_dual=live_dual)
+
+    def dual_rate_skip_reason(self, now_ts=None):
+        """Skip unless dual strength (max consecutive in last M) ≥ need (settled only)."""
+        if self.dual_run_need <= 0:
+            return None
+        stats = self.refresh_dual_occurrence(now_ts=now_ts, live_dual=None)
+        return skip_reason_for_run(stats, self.dual_run_need)
 
     def move_stats(self, window_start, streak_len=0):
         return self.price_structure.move_stats(window_start, streak_len)
@@ -1278,6 +1306,7 @@ class BaseSim:
         state.dual_known = dual_stats.known
         state.dual_rate = dual_stats.rate
         state.dual_run = dual_stats.run
+        state.dual_max_run = dual_stats.max_run
         state.dual_label = dual_stats.label
         state.dual_summary = dual_stats.summary()
         fee, pnl = self.compute_result(state, outcome, maker_fee_bps, taker_fee_bps)
