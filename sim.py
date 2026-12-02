@@ -23,6 +23,7 @@ try:
 except ImportError:  # Windows
     fcntl = None
 
+from dual_occurrence import DualOccurrence
 from logs import format_time
 from stick_regime import StickRegime
 from structure import PriceStructure
@@ -511,6 +512,13 @@ class WindowState:
     stick_unlocked: bool = False
     # MAIN adaptive exact-N: 2 while HARD-unlocked, 4 in OTHER/SOFT, 0 if chop-locked.
     against_need_streak: int = 0
+    # Dual-related UI: rolling both-sides-cheap count / intensity.
+    dual_count: int = 0
+    dual_known: int = 0
+    dual_rate: float = 0.0
+    dual_run: int = 0
+    dual_label: str = ""
+    dual_summary: str = ""
     # Savior exit (one-sided holds): locked once when remaining first hits savior arm.
     savior_cut_cents: int | None = None
     savior_reason: str = ""
@@ -652,6 +660,7 @@ class BaseSim:
         self.write_lock = threading.Lock()
         self.price_structure = PriceStructure(duration, avg_windows=avg_windows, rsi_windows=rsi_windows)
         self.stick_regime = StickRegime()
+        self.dual_occurrence = DualOccurrence(limit_cents=limit_cents, duration_minutes=duration)
 
     @property
     def structure(self):
@@ -694,6 +703,16 @@ class BaseSim:
     def refresh_stick(self, now_ts=None, live_price=None):
         """UTC-day HARD_STICK / RETURN_CHOP metrics (+ unlock latch)."""
         return self.stick_regime.refresh(now_ts=now_ts, live_price=live_price)
+
+    def refresh_dual_occurrence(self, now_ts=None, live_dual=None):
+        """Rolling dual count/intensity (both sides ≤ limit)."""
+        self.dual_occurrence.set_limit(self.limit_cents)
+        return self.dual_occurrence.refresh(now_ts=now_ts, live_dual=live_dual)
+
+    def load_dual_occurrence(self, path=None):
+        """Seed dual flags from trades CSV (defaults to this sim's trades_file)."""
+        self.dual_occurrence.set_limit(self.limit_cents)
+        return self.dual_occurrence.load_trades(path or self.trades_file)
 
     def move_stats(self, window_start, streak_len=0):
         return self.price_structure.move_stats(window_start, streak_len)
@@ -1256,6 +1275,14 @@ class BaseSim:
         self.price_structure.record_move(state.window_start, start_price, end_price)
         self.stick_regime.record(state.window_start, start_price, end_price)
         self.stick_regime.refresh(now_ts=state.window_start)
+        self.dual_occurrence.record(state.window_start, state.lowest_up, state.lowest_down)
+        dual_stats = self.dual_occurrence.refresh(now_ts=state.window_start)
+        state.dual_count = dual_stats.count
+        state.dual_known = dual_stats.known
+        state.dual_rate = dual_stats.rate
+        state.dual_run = dual_stats.run
+        state.dual_label = dual_stats.label
+        state.dual_summary = dual_stats.summary()
         fee, pnl = self.compute_result(state, outcome, maker_fee_bps, taker_fee_bps)
         hedge = state.hedge_order
         saved = self.would_stop_saved(state, outcome, taker_fee_bps)

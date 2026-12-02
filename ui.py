@@ -520,6 +520,39 @@ class Dashboard:
                     stick_line.append("--", style="dim")
                 parts.append(stick_line)
 
+            if "dual" in sim.strategy or sim.strategy == "regime":
+                parts.append(Text(""))
+                dual_line = Text()
+                dual_line.append("Dual ", style="dim")
+                known = state.dual_known
+                label = (state.dual_label or "").strip()
+                if not known:
+                    dual = getattr(sim, "dual_occurrence", None)
+                    last_d = getattr(dual, "last", None) if dual is not None else None
+                    if last_d is not None:
+                        known = last_d.known
+                        label = last_d.label
+                        state.dual_count = last_d.count
+                        state.dual_rate = last_d.rate
+                        state.dual_run = last_d.run
+                if known > 0:
+                    label_style = (
+                        "bold green" if label == "HIGH"
+                        else "bold yellow" if label == "MED"
+                        else "bold red" if label == "LOW"
+                        else "bold dim"
+                    )
+                    dual_line.append(
+                        f"{state.dual_count}/{known}  {100 * state.dual_rate:.0f}%  ",
+                        style="bold",
+                    )
+                    dual_line.append(label or "—", style=label_style)
+                    if state.dual_run > 0:
+                        dual_line.append(f"  run {state.dual_run}", style="bold")
+                else:
+                    dual_line.append("--", style="dim")
+                parts.append(dual_line)
+
             parts.append(Text(""))
             price_line = Text()
             price_line.append("PTB ", style="dim")

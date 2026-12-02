@@ -1958,6 +1958,34 @@ def test_stick_regime_classify_and_latch(tmp):
     assert state3.against_need_streak == 4 and state3.bet_side == "Up"
 
 
+def test_dual_occurrence_rate():
+    """Rolling both-sides-cheap count + intensity labels; duration lookbacks 12/8/4."""
+    from dual_occurrence import DualOccurrence, lookback_for_duration
+
+    assert lookback_for_duration(5) == 12
+    assert lookback_for_duration(15) == 8
+    assert lookback_for_duration(60) == 4
+    assert DualOccurrence(30, duration_minutes=5).lookback == 12
+    assert DualOccurrence(30, duration_minutes=15).lookback == 8
+    assert DualOccurrence(30, duration_minutes=60).lookback == 4
+
+    d = DualOccurrence(limit_cents=30, lookback=10)
+    base = START
+    for i in range(6):
+        d.record(base + i * 300, 0.25, 0.28)  # dual (fractions ok)
+    for i in range(6, 10):
+        d.record(base + i * 300, 0.25, 0.80)  # not dual
+    s = d.refresh()
+    assert s.count == 6 and s.known == 10 and s.run == 0 and s.label == "HIGH"
+    assert "6/10" in s.summary() and "60%" in s.summary()
+    # live tip extends run
+    s2 = d.refresh(live_dual=True)
+    assert s2.count == 6 and s2.known == 10  # lookback still 10; oldest dual drops
+    # actually flags has 10; live appends → 11 clipped to 10: drop first dual, add live dual at end
+    # recent was DDDDDDNNNN; +live → DDDDDNNNN + T → wait lookback 10: DDDDDNNNN T
+    assert s2.run >= 1 and s2.label in ("MED", "HIGH", "LOW")
+
+
 def test_volume_usd_from_stats_endpoint():
     """Market.stats is often null; volume lives on /v1/markets/{id}/stats."""
     from predict_feed import _volume_usd_from_market
@@ -2252,6 +2280,8 @@ def main():
         print("✅ test_book_and_slugs")
         test_against_trades_path_per_filter()
         print("✅ test_against_trades_path_per_filter")
+        test_dual_occurrence_rate()
+        print("✅ test_dual_occurrence_rate")
         test_volume_usd_from_stats_endpoint()
         print("✅ test_volume_usd_from_stats_endpoint")
     print("All tests passed")

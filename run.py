@@ -518,6 +518,18 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
                     state.against_need_streak = 0
                 else:
                     state.against_need_streak = AGAINST_OTHER_STREAK
+        if "dual" in getattr(sim, "strategy", "") or getattr(sim, "strategy", "") == "regime":
+            live_dual = None
+            if 0 < state.lowest_up <= 1.0 and 0 < state.lowest_down <= 1.0:
+                live_dual = (state.lowest_up * 100 <= sim.limit_cents + 1e-9
+                             and state.lowest_down * 100 <= sim.limit_cents + 1e-9)
+            dual = sim.refresh_dual_occurrence(now_ts=int(now), live_dual=live_dual)
+            state.dual_count = dual.count
+            state.dual_known = dual.known
+            state.dual_rate = dual.rate
+            state.dual_run = dual.run
+            state.dual_label = dual.label
+            state.dual_summary = dual.summary()
         if probe_next:
             next_id = ws.next_market()
             if not next_id and now - last_next_prepare >= NEXT_PREPARE_RETRY_SECONDS:
@@ -1131,6 +1143,11 @@ def main():
         sim.load_history(trades_file)
     elif strategy == "scalp" and hasattr(sim, "load_history"):
         sim.load_history(trades_file)
+    # Dual occurrence meter: seed from this strategy's trades (and legacy dual file if any).
+    if "dual" in strategy or strategy == "regime":
+        sim.load_dual_occurrence(trades_file)
+        if strategy in STRATEGIES and trades_file != dual_trades_file:
+            sim.load_dual_occurrence(dual_trades_file)
     print(f"[cfg] Predict.fun {strategy} | coin={coin} | duration={duration}m | Chainlink feed {feed_id}")
     print(sim.summarize())
     print(f"[files] updown={updown_file} | trades={trades_file}")
