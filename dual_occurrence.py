@@ -2,21 +2,24 @@
 
 A window is a **dual** when both sides printed cheap (lowest ask ≤ detect cents).
 
-Take the last ``lookback`` windows (default **12**). Intensity / strength =
-the longest streak of consecutive duals in that span. More consecutive duals
-→ more strength.
+Take the last ``lookback`` windows (default **12**), oldest → newest.
+**Strength = tip run**: consecutive duals ending at the newest window.
+A dual streak only in the past (then one-sided) does **not** count — tip is 0.
 
-Labels (from that streak length): NONE=0, LOW=1, MED=2–3, HIGH≥4.
+``max_run`` is still tracked for display (longest streak anywhere in the 12).
+
+Labels: NONE=0, LOW=1, MED=2–3, HIGH≥4.
+Default gate need = 2 (need tip ≥ 2).
 """
 from __future__ import annotations
 
 import csv
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 DEFAULT_LOOKBACK = 12
-DEFAULT_RUN_NEED = 2  # skip trading when strength (max streak) < this; 0 = off
+DEFAULT_RUN_NEED = 2
 
 
 def lookback_for_duration(duration_minutes: int) -> int:
@@ -50,19 +53,27 @@ def _cents(value):
     return v
 
 
-def _max_run(flags: list[bool]) -> int:
-    """Longest consecutive True streak (intensity / strength)."""
-    best = cur = 0
+def _sequences(flags: list[bool]) -> list[int]:
+    """Lengths of consecutive dual runs (including lone duals)."""
+    seqs: list[int] = []
+    cur = 0
     for d in flags:
         if d:
             cur += 1
-            best = max(best, cur)
-        else:
+        elif cur:
+            seqs.append(cur)
             cur = 0
-    return best
+    if cur:
+        seqs.append(cur)
+    return seqs
+
+
+def _max_run(seqs: list[int]) -> int:
+    return max(seqs) if seqs else 0
 
 
 def _tip_run(flags: list[bool]) -> int:
+    """Consecutive duals at the newest end (strength)."""
     run = 0
     for d in reversed(flags):
         if not d:
@@ -76,7 +87,7 @@ def _label(strength: int, known: int) -> str:
         return "—"
     if strength <= 0:
         return "NONE"
-    if strength == 1:
+    if strength <= 1:
         return "LOW"
     if strength <= 3:
         return "MED"
@@ -85,31 +96,38 @@ def _label(strength: int, known: int) -> str:
 
 @dataclass
 class DualStats:
-    count: int = 0  # duals in lookback (any)
+    count: int = 0  # duals in lookback
     known: int = 0
     lookback: int = DEFAULT_LOOKBACK
     rate: float = 0.0  # count/known (secondary)
-    run: int = 0  # tip streak (ending now)
-    max_run: int = 0  # intensity = longest consecutive streak in lookback
+    run: int = 0  # tip streak (ending now) = strength
+    max_run: int = 0  # longest streak anywhere in lookback (display)
+    seqs: list[int] = field(default_factory=list)
     need: int = DEFAULT_RUN_NEED
     label: str = "—"
 
     @property
     def strength(self) -> int:
-        """Intensity: longest consecutive dual streak in the lookback."""
-        return self.max_run
+        """Tip run: consecutive duals at the newest end of lookback."""
+        return self.run
+
+    def seqs_text(self) -> str:
+        """e.g. ``2+2+1`` for display only."""
+        if not self.seqs:
+            return "—"
+        return "+".join(str(n) for n in self.seqs)
 
     def summary(self) -> str:
         if self.known <= 0:
             return f"(warming 0/{self.lookback})"
         return (
-            f"strength {self.strength}/{self.lookback}  {self.label}"
-            f"  tip {self.run}  ({self.count} duals)"
+            f"strength {self.strength}/{self.lookback}  tip  "
+            f"{self.label}  max {self.max_run}  ({self.count} duals)"
         )
 
 
 def skip_reason_for_run(stats: DualStats, need: int) -> str | None:
-    """Skip unless intensity (max consecutive) ≥ ``need`` (0 = gate off)."""
+    """Skip unless tip dual streak ≥ ``need`` (0 = gate off)."""
     if need is None or int(need) <= 0:
         return None
     need = int(need)
@@ -120,13 +138,13 @@ def skip_reason_for_run(stats: DualStats, need: int) -> str | None:
     if stats.strength < need:
         return (
             f"dual_strength_{stats.label.lower()}_{stats.strength}_"
-            f"need_{need}_in_{stats.lookback}"
+            f"tip_need_{need}_in_{stats.lookback}"
         )
     return None
 
 
 def skip_reason_for_rate(stats: DualStats, min_rate: float) -> str | None:
-    """Deprecated alias → consecutive-strength gate."""
+    """Deprecated alias → tip-strength gate."""
     if min_rate is None or float(min_rate) <= 0:
         return None
     need = max(1, int(round(float(min_rate) * stats.lookback))) if stats.lookback else 1
@@ -134,7 +152,7 @@ def skip_reason_for_rate(stats: DualStats, min_rate: float) -> str | None:
 
 
 class DualOccurrence:
-    """Tracks per-window dual flags; intensity = max consecutive in lookback."""
+    """Tracks per-window dual flags; strength = tip consecutive dual streak."""
 
     def __init__(self, limit_cents: int = 30, lookback: int = DEFAULT_LOOKBACK,
                  duration_minutes: int | None = None, need: int = DEFAULT_RUN_NEED):
@@ -209,7 +227,7 @@ class DualOccurrence:
         return n
 
     def refresh(self, now_ts: int | None = None, live_dual: bool | None = None) -> DualStats:
-        """Recompute intensity = max consecutive duals in last lookback windows."""
+        """Recompute tip strength (+ max streak for display) in last lookback windows."""
         keys = sorted(self.flags)
         if now_ts is not None:
             keys = [k for k in keys if k <= int(now_ts)]
@@ -220,12 +238,12 @@ class DualOccurrence:
         known = len(flags)
         count = sum(1 for d in flags if d)
         rate = count / known if known else 0.0
-        run = _tip_run(flags)
-        max_run = _max_run(flags)
+        seqs = _sequences(flags)
+        tip = _tip_run(flags)
         stats = DualStats(
             count=count, known=known, lookback=self.lookback, rate=rate,
-            run=run, max_run=max_run, need=self.need,
-            label=_label(max_run, known),
+            run=tip, max_run=_max_run(seqs), seqs=seqs, need=self.need,
+            label=_label(tip, known),
         )
         self.last = stats
         return stats

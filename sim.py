@@ -517,7 +517,9 @@ class WindowState:
     dual_known: int = 0
     dual_rate: float = 0.0
     dual_run: int = 0
-    dual_max_run: int = 0
+    dual_max_run: int = 0  # longest single dual sequence
+    dual_strength: int = 0  # tip consecutive dual streak (newest end)
+    dual_seqs: str = ""  # e.g. "2+2+1" (display)
     dual_label: str = ""
     dual_summary: str = ""
     # Savior exit (one-sided holds): locked once when remaining first hits savior arm.
@@ -733,7 +735,7 @@ class BaseSim:
         return self.dual_occurrence.refresh(now_ts=now_ts, live_dual=live_dual)
 
     def dual_rate_skip_reason(self, now_ts=None):
-        """Skip unless dual strength (max consecutive in last M) ≥ need (settled only)."""
+        """Skip unless tip dual streak ≥ need (settled only)."""
         if self.dual_run_need <= 0:
             return None
         stats = self.refresh_dual_occurrence(now_ts=now_ts, live_dual=None)
@@ -1307,6 +1309,8 @@ class BaseSim:
         state.dual_rate = dual_stats.rate
         state.dual_run = dual_stats.run
         state.dual_max_run = dual_stats.max_run
+        state.dual_strength = dual_stats.strength
+        state.dual_seqs = dual_stats.seqs_text()
         state.dual_label = dual_stats.label
         state.dual_summary = dual_stats.summary()
         fee, pnl = self.compute_result(state, outcome, maker_fee_bps, taker_fee_bps)

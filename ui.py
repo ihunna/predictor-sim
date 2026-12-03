@@ -526,7 +526,8 @@ class Dashboard:
                 dual_line.append("Dual ", style="dim")
                 known = state.dual_known
                 label = (state.dual_label or "").strip()
-                strength = getattr(state, "dual_max_run", 0) or 0
+                strength = int(getattr(state, "dual_strength", 0) or 0)
+                seqs = getattr(state, "dual_seqs", "") or ""
                 if not known:
                     dual = getattr(sim, "dual_occurrence", None)
                     last_d = getattr(dual, "last", None) if dual is not None else None
@@ -536,8 +537,11 @@ class Dashboard:
                         state.dual_count = last_d.count
                         state.dual_rate = last_d.rate
                         state.dual_run = last_d.run
-                        strength = last_d.max_run
-                        state.dual_max_run = strength
+                        state.dual_max_run = last_d.max_run
+                        strength = last_d.strength
+                        state.dual_strength = strength
+                        seqs = last_d.seqs_text()
+                        state.dual_seqs = seqs
                 if known > 0:
                     need = getattr(sim, "dual_run_need", 0) or 0
                     lookback = getattr(sim, "dual_run_windows", known) or known
@@ -547,7 +551,7 @@ class Dashboard:
                         else "bold red" if label == "LOW"
                         else "bold dim"
                     )
-                    # Intensity = longest consecutive dual streak in last M windows.
+                    # Strength = tip consecutive dual streak (newest end of last M).
                     dual_line.append(
                         f"strength {strength}/{lookback}  ",
                         style="bold",

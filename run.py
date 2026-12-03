@@ -549,6 +549,8 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             state.dual_rate = dual.rate
             state.dual_run = dual.run
             state.dual_max_run = dual.max_run
+            state.dual_strength = dual.strength
+            state.dual_seqs = dual.seqs_text()
             state.dual_label = dual.label
             state.dual_summary = dual.summary()
         if probe_next:
@@ -722,10 +724,11 @@ def parse_args():
                         help="Dual and scalp: only trade when PriceStructure equals this "
                              "(default empty = any / ungated to gather data; set mixed|up|down to gate).")
     parser.add_argument("--dual-run-need", type=int, default=None, metavar="N",
-                        help="Dual strategies: min consecutive-dual strength to trade "
-                             f"(longest streak in last M; default {DEFAULT_RUN_NEED}; 0 = off).")
+                        help="Dual strategies: require tip dual streak ≥ N "
+                             f"(consecutive duals at newest end of last M; default {DEFAULT_RUN_NEED}; "
+                             "0 = off).")
     parser.add_argument("--dual-run-windows", type=int, default=None, metavar="M",
-                        help="Dual lookback windows for intensity (default 12).")
+                        help="Dual lookback windows for tip-strength (default 12).")
     parser.add_argument("--dual-run-hours", type=float, default=None, metavar="T",
                         help="Optional: set lookback from hours T → M=round(T×60/duration) "
                              "instead of --dual-run-windows.")
@@ -741,7 +744,7 @@ def parse_args():
                         help="Preopen: one-sided ladder from fill (default on; no cover).")
     parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
                         help="Preopen: seconds after fill before each open-leg ladder rung "
-                             "(default 10; first rung waits one full step, not immediate).")
+                             "(default 10; first rung immediate on one-side fill).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 

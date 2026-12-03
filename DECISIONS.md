@@ -2,27 +2,27 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-02 — TWEAK: Dual intensity = consecutive streak in last 12
+## 2026-12-03 — TWEAK: Dual strength = tip streak (newest end)
 
-Take last **12** windows. Intensity / strength = longest streak of consecutive
-both-cheap duals in that span (more consecutive → stronger). Labels: NONE=0,
-LOW=1, MED=2–3, HIGH≥4. Gate: skip unless strength ≥ `--dual-run-need` (default 2).
-CLI: `--dual-run-windows` (default 12), `--dual-run-need`, optional `--dual-run-hours`.
+Strength = consecutive duals at the **newest** end of last **12** (tip), not a
+stale max earlier in the lookback. Past-only duals → tip 0 → NONE. Labels:
+NONE=0, LOW=1, MED=2–3, HIGH≥4. Default `--dual-run-need` **2**. CLI:
+`--dual-run-windows` (default 12), `--dual-run-need`, optional `--dual-run-hours`.
 
 ## 2026-12-02 — IMPLEMENTED: dual strategies skip when Dual strength low
 
-`dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when consecutive-dual
-strength &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
+`dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip dual strength
+&lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
-## 2026-12-03 — TWEAK: ladder waits one step before first rung
+## 2026-12-03 — TWEAK: ladder first rung immediate on one-side fill again
 
-One-sided ladder no longer jumps on the fill tick. First rung after one full
-`--ladder-step` (default **10s**), then every step: 45→50→55→60. No cover.
+Reverted the “wait one step” delay. One-sided ladder jumps to first rung on the
+fill tick, then every `--ladder-step` (default **10s**): 45→50→55→60. No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
 One-sided ladder from fill every `--ladder-step` (default **10s**) 45→50→55→60.
-(Superseded 2026-12-03: first rung is no longer immediate.) No cover.
+No cover.
 
 ## 2026-12-01 — REMOVED: preopen cover
 
@@ -33,7 +33,7 @@ ladder from fill. Missed second leg → hold to settle.
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
 2. One-sided → ladder open leg **45→50→55→60** every `--ladder-step`
-   (default **10s**; first rung after one full step) until fill or window end.
+   (default **10s**; first rung immediate on fill) until fill or window end.
 3. **No** cover.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.

@@ -882,21 +882,21 @@ def test_preopen_dual_both_fill_hold(tmp):
 
 
 def test_preopen_dual_only_one_side_no_early_reprice(tmp):
-    """One side fills @40 → other stays @40 until a full ladder step (no 1−P)."""
+    """One side fills @40 → other ladders to 45 on the fill tick (no 1−P)."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
     sim.on_next_tick(0.38, 0.55, seconds_to_open=250)
     down = next(o for o in sim._probe_orders if o.side == "Down")
-    # Same tick as fill: still @limit — first rung waits one step interval
-    assert not down.filled and abs(down.price - 0.40) < 1e-9
+    # Same tick as fill: first rung immediate
+    assert not down.filled and abs(down.price - 0.45) < 1e-9
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2", now=next_start)
     assert state.fill_type == "only_up"
-    assert next(o for o in state.orders if o.side == "Down").price == 0.40
+    assert next(o for o in state.orders if o.side == "Down").price == 0.45
 
 
 def test_preopen_dual_ladder_steps_open_leg(tmp):
-    """One-sided → first rung after 10s, then +10s per rung; no cover ever."""
+    """One-sided → first rung on fill, then every 10s; no cover ever."""
     sim = new_preopen_sim(tmp)
     assert abs(sim.ladder_step_seconds - 10.0) < 1e-9
     assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
@@ -908,20 +908,18 @@ def test_preopen_dual_ladder_steps_open_leg(tmp):
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     assert state.fill_type == "none"
-    # Up fills @40; Down still @40 same tick (no immediate rung)
+    # Up fills @40; Down jumps to 45 same tick
     sim.on_tick(next_start + 30, 0.40, 0.70)
     down = next(o for o in state.orders if o.side == "Down")
     assert state.contracts("Up") == 8 and not down.filled
-    assert abs(down.price - 0.40) < 1e-9
-    # +10s → 45; +20s → 50; +30s → 55; +40s → 60
-    sim.on_tick(next_start + 40, 0.80, 0.70)
-    assert next(o for o in state.orders if o.side == "Down").price == 0.45
+    assert abs(down.price - 0.45) < 1e-9
     assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
-    sim.on_tick(next_start + 50, 0.80, 0.70)
+    # +10s → 50; +20s → 55; +30s → 60
+    sim.on_tick(next_start + 40, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.50
-    sim.on_tick(next_start + 60, 0.80, 0.70)
+    sim.on_tick(next_start + 50, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.55
-    sim.on_tick(next_start + 70, 0.80, 0.70)
+    sim.on_tick(next_start + 60, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.60
     # late window: still at top, never hedge/cover
     sim.on_tick(next_start + 250, 0.80, 0.70)
@@ -970,13 +968,13 @@ def test_preopen_dual_handoff_and_next_probe(tmp):
     state = sim.start_window(w1, w1_end, f"btc-updown-5m-{w1}", "2",
                              now=w1, decision_pending=False)
     assert state.fill_type == "only_down"
-    # Open leg still @limit at handoff (ladder waits a full step after fill)
-    assert next(o for o in state.orders if o.side == "Up").price == 0.40
+    # Open leg already at first rung on fill
+    assert next(o for o in state.orders if o.side == "Up").price == 0.45
     sim.begin_next_probe(w2, w2_end)
     sim.on_next_tick(0.50, 0.50, seconds_to_open=300)
     assert sim.probe_status()["window_start"] == w2
-    # Preopen fill was ~100s before open → first tick owes ≥1 ladder step
-    sim.on_tick(w1 + 30, 0.40, 0.60)  # Up fills once laddered (ask 40 ≤ rung)
+    # Ask 40 ≤ rung 45 → Up fills
+    sim.on_tick(w1 + 30, 0.40, 0.60)
     assert state.fill_type == "both"
     sim.on_next_tick(0.40, 0.40, seconds_to_open=100)
     assert sim.probe_status()["summary"] == "preopen_both"
@@ -1961,7 +1959,7 @@ def test_stick_regime_classify_and_latch(tmp):
 
 
 def test_dual_occurrence_rate():
-    """Intensity = longest consecutive dual streak in last 12."""
+    """Strength = tip consecutive duals (newest end), not stale max in the past."""
     from dual_occurrence import (
         DualOccurrence, lookback_for_duration, lookback_for_hours,
         skip_reason_for_run, _cents,
@@ -1973,6 +1971,7 @@ def test_dual_occurrence_rate():
     assert lookback_for_hours(1.0, 5) == 12
     assert DualOccurrence(30, duration_minutes=5).lookback == 12
 
+    # 6 duals then 6 not → tip 0 (stale max 6 does not count)
     d = DualOccurrence(limit_cents=30, lookback=12, need=2)
     base = START
     for i in range(6):
@@ -1981,11 +1980,10 @@ def test_dual_occurrence_rate():
         d.record(base + i * 300, 0.25, 0.80)  # not dual
     s = d.refresh()
     assert s.count == 6 and s.known == 12 and s.run == 0
-    assert s.strength == 6 and s.label == "HIGH"  # ≥4 consecutive
-    assert skip_reason_for_run(s, 2) is None
-    assert skip_reason_for_run(s, 7)
+    assert s.max_run == 6 and s.strength == 0 and s.label == "NONE"
+    assert skip_reason_for_run(s, 2)
 
-    # strength 3 → MED
+    # tip streak 3 → strength 3 MED
     d2 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i in range(9):
         d2.record(base + i * 300, 0.80, 0.80)
@@ -1993,8 +1991,9 @@ def test_dual_occurrence_rate():
         d2.record(base + i * 300, 0.20, 0.20)
     s2 = d2.refresh()
     assert s2.strength == 3 and s2.run == 3 and s2.label == "MED"
+    assert skip_reason_for_run(s2, 2) is None
 
-    # strength 1 → LOW
+    # lone dual at tip → strength 1 LOW
     d3 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i in range(12):
         dual = (i == 11)
@@ -2003,13 +2002,32 @@ def test_dual_occurrence_rate():
     assert s3.strength == 1 and s3.label == "LOW"
     assert skip_reason_for_run(s3, 2)
 
+    # pairs in the past, tip one-sided → strength 0
+    pattern = [1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0]
+    d_ex = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    for i, is_dual in enumerate(pattern):
+        d_ex.record(base + i * 300, 0.20 if is_dual else 0.80, 0.20 if is_dual else 0.80)
+    sx = d_ex.refresh()
+    assert sx.seqs == [2, 2, 1, 1]
+    assert sx.max_run == 2 and sx.strength == 0 and sx.label == "NONE"
+    assert skip_reason_for_run(sx, 2)
+
+    # tip pair after noise → strength 2
+    pattern2 = [0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1]
+    d_tip = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    for i, is_dual in enumerate(pattern2):
+        d_tip.record(base + i * 300, 0.20 if is_dual else 0.80, 0.20 if is_dual else 0.80)
+    st = d_tip.refresh()
+    assert st.strength == 2 and st.max_run == 2 and st.label == "MED"
+    assert skip_reason_for_run(st, 2) is None
+
     up = os.path.join(tempfile.mkdtemp(), "up.csv")
     with open(up, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["Time stamp", "price_to_beat", "final_price", "lowest_up", "lowest_down", "outcome"])
-        for i in range(5):
-            w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])
-        w.writerow([base + 5 * 300, "100", "100", "20¢", "80¢", "Down"])
+        w.writerow([base, "100", "100", "20¢", "80¢", "Down"])  # not dual
+        for i in range(1, 6):
+            w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])  # tip duals
     d4 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     assert d4.load_updown(up) == 6
     s4 = d4.refresh()
@@ -2019,11 +2037,11 @@ def test_dual_occurrence_rate():
 
 
 def test_dual_rate_gate_skips_low(tmp):
-    """Skip when consecutive-dual strength < need."""
+    """Skip when tip dual streak < need."""
     sim = DualSim("btc", 5, 30, 8, None, os.path.join(tmp, "trades.csv"), 100.0, "default",
                   dual_run_need=2, dual_run_windows=12, cancel_left_pct=0.0, savior_left_pct=0.0)
     assert sim.dual_rate_skip_reason(now_ts=START)  # warming
-    # Isolated singles → strength 1 → skip
+    # Isolated singles → tip 0 or 1 → skip
     for i in range(12):
         dual = (i % 2 == 0)
         sim.dual_occurrence.record(
@@ -2033,7 +2051,7 @@ def test_dual_rate_gate_skips_low(tmp):
         )
     reason = sim.dual_rate_skip_reason(now_ts=START)
     assert reason and "dual_strength" in reason
-    # Two consecutive → strength≥2 → trade
+    # Two consecutive at tip → strength≥2 → trade
     sim.dual_occurrence.record(START - 600, 0.20, 0.20)
     sim.dual_occurrence.record(START - 300, 0.20, 0.20)
     assert sim.dual_rate_skip_reason(now_ts=START) is None

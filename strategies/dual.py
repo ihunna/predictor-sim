@@ -42,7 +42,7 @@ class DualSim(BaseSim):
         )
         savior = self.savior_summary_text()
         dual_gate = (
-            f"dual strength≥{self.dual_run_need} (max consec in last {self.dual_run_windows})"
+            f"dual strength≥{self.dual_run_need} (tip consec in last {self.dual_run_windows})"
             if self.dual_run_need > 0 else "no dual-strength gate"
         )
         return (
