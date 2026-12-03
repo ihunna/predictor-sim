@@ -624,7 +624,8 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 40¢) on the *next* market "
-                             "from current open; no early 1−P; ladder every --ladder-step after fill (no cover) "
+                             "from current open; no early 1−P; ladder first rung at half --ladder-step, "
+                             "then every --ladder-step (no cover) "
                              "(see --preopen-defend); keep resting till end. "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
@@ -739,8 +740,8 @@ def parse_args():
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
                         help="Preopen: one-sided ladder from fill (default on; no cover).")
     parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
-                        help="Preopen: seconds after fill before each open-leg ladder rung "
-                             "(default 10; first rung immediate on one-side fill).")
+                        help="Preopen: full ladder interval in seconds (default 10; first rung "
+                             "at half this after one-side fill, then every full interval).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 

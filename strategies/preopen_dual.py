@@ -3,8 +3,8 @@
 Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
-3. **No** early 1−P reprice. As soon as one side fills, ladder the open leg
-   45→50→55→60 every ``ladder_step_seconds`` (default **10s**; first rung on fill).
+3. **No** early 1−P reprice. One-sided → ladder open leg 45→50→55→60:
+   first rung at **half** ``ladder_step_seconds``, then every full step.
 4. **No** late cover / sized buy.
 5. When N+1 becomes current, keep those orders and probe N+2.
 """
@@ -67,8 +67,9 @@ class PreopenDualSim(BaseSim):
             if self.maker_rebate_pct > 0 else ""
         )
         rungs = [f"{int(r * 100)}" for r in self.ladder_rungs()]
+        half = self.ladder_step_seconds / 2.0
         ladder = (
-            f"; one-sided: ladder open {'→'.join(rungs)}¢ immediately, then every "
+            f"; one-sided: ladder open {'→'.join(rungs)}¢ at {half:.0f}s then every "
             f"{self.ladder_step_seconds:.0f}s; no cover"
             if self.defend and rungs else "; ladder off"
         )
@@ -285,9 +286,10 @@ class PreopenDualSim(BaseSim):
         return self._one_sided_orders(state.orders)
 
     def _maybe_ladder_orders(self, orders, remaining, asks, note_fn=None):
-        """Step the open main up the ladder while one-sided (from fill, every step_seconds).
+        """Step the open main up the ladder while one-sided.
 
-        First rung is immediate on one-side fill; then every interval.
+        First rung at half interval after fill (2× first-step rate), then every
+        full ``ladder_step_seconds``.
         """
         if not self.defend or remaining <= 0:
             return None
@@ -301,11 +303,14 @@ class PreopenDualSim(BaseSim):
         if held.fill_time_left is None:
             return None
         interval = self.ladder_step_interval()
+        half = interval / 2.0
         # Elapsed since fill: works for preopen (sto stamps) and after handoff
         # (fill_left rewritten to duration+sto, remaining counts down the window).
         elapsed = max(0.0, float(held.fill_time_left) - float(remaining))
-        # step 0 on fill, step 1 after 1×interval, …
-        step = int(elapsed / interval)
+        if elapsed + 1e-9 < half:
+            return None  # wait half-interval before first rung
+        # step 0 at half, step 1 at half+interval, step 2 at half+2×interval, …
+        step = int((elapsed - half) / interval)
         step = min(len(rungs) - 1, step)
         target = rungs[step]
         if open_main.price + 1e-9 >= target:

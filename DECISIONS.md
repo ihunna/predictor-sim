@@ -14,10 +14,10 @@ HIGH≥4. Default `--dual-run-need` **2**.
 `dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip-weighted strength
 &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
-## 2026-12-03 — TWEAK: ladder first rung immediate on one-side fill again
+## 2026-12-03 — TWEAK: ladder first rung at half interval
 
-Reverted the “wait one step” delay. One-sided ladder jumps to first rung on the
-fill tick, then every `--ladder-step` (default **10s**): 45→50→55→60. No cover.
+One-sided ladder: first rung at **half** `--ladder-step` after fill (default
+**5s** when step=10), then every full step: 45→50→55→60. No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
