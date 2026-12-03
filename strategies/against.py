@@ -26,8 +26,21 @@ from .combo import ComboSim
 RSI_AGREE_UP = 55
 RSI_AGREE_DOWN = 45
 AGAINST_FILTERS = ("struct_rsi", "struct", "bare", "rsi")
-# MAIN: exact-N while HARD-unlocked; exact-OTHER_STREAK in OTHER/SOFT while locked.
+# MAIN day-|net| → exact-N: ≤4%→4, ≤10%→3, >10%→2. (AGAINST_OTHER_STREAK kept as soft-band N.)
 AGAINST_OTHER_STREAK = 4
+NET_NEED_SOFT = 4.0   # |day net| ≤ this → exact-4
+NET_NEED_MID = 15.0   # |day net| ≤ this → exact-3; above → exact-2
+
+
+def need_streak_from_day_net(abs_net: float | None) -> int:
+    """Map UTC-day |net%| to MAIN exact streak need."""
+    if abs_net is None:
+        return AGAINST_OTHER_STREAK  # warming / unknown → conservative N=4
+    if abs_net <= NET_NEED_SOFT + 1e-12:
+        return 4
+    if abs_net <= NET_NEED_MID + 1e-12:
+        return 3
+    return 2
 
 
 def against_trades_path(coin, duration, against_filter):
@@ -72,11 +85,11 @@ class AgainstSim(ComboSim):
         else:
             gate = (f"against the price structure (non-trending side) with RSI agreeing "
                     f"(up>{self.rsi_agree_up:g} / down<{self.rsi_agree_down:g}); "
-                    f"HARD unlock → exact-{self.against_min_streak}, "
-                    f"OTHER/SOFT locked → exact-{AGAINST_OTHER_STREAK}, RETURN_CHOP → skip")
+                    f"day |net|≤{NET_NEED_SOFT:g}%→exact-4, ≤{NET_NEED_MID:g}%→exact-3, "
+                    f"else exact-2; RETURN_CHOP → skip")
             skip = "trending-side streak / mixed / unknown / RSI mid or disagree / stick-locked"
         streak_bit = (
-            f"exact-{self.against_min_streak} (HARD) / exact-{AGAINST_OTHER_STREAK} (OTHER)"
+            f"exact-4/3/2 by day |net| (≤{NET_NEED_SOFT:g}/≤{NET_NEED_MID:g}/>{NET_NEED_MID:g})"
             if self.against_filter == "struct_rsi"
             else f"exactly {self.against_min_streak}"
         )
@@ -89,19 +102,15 @@ class AgainstSim(ComboSim):
         )
 
     def _main_need_streak(self, window_start, state, here):
-        """MAIN stick latch → required exact-N. Returns (need, stick, lock_skip_reason|None)."""
+        """MAIN day-|net| → exact-N (4/3/2). Chop still skips. Returns (need, stick, lock_skip|None)."""
         stick = self.refresh_stick(now_ts=window_start)
         if here and stick is not None:
             state.stick_tag = stick.tag
             state.stick_summary = stick.summary()
             state.stick_unlocked = stick.unlocked
-        need = self.against_min_streak
         if stick is None or stick.bars < MIN_BARS:
-            if here:
-                state.against_need_streak = need
-            return need, stick, None
-        if stick.unlocked:
-            need = self.against_min_streak  # HARD latch: exact-2
+            # Warming: no day |net| yet → CLI against_min_streak.
+            need = self.against_min_streak
             if here:
                 state.against_need_streak = need
             return need, stick, None
@@ -109,8 +118,7 @@ class AgainstSim(ComboSim):
             if here:
                 state.against_need_streak = 0
             return None, stick, "stick_locked"
-        # OTHER / SOFT_STICK (and any non-chop locked tag): exact-4
-        need = AGAINST_OTHER_STREAK
+        need = need_streak_from_day_net(float(stick.net))
         if here:
             state.against_need_streak = need
         return need, stick, None
@@ -145,7 +153,7 @@ class AgainstSim(ComboSim):
             return "skip", "streak_unknown"
         n, side = streak
 
-        # MAIN: HARD unlock → exact against_min_streak; OTHER/SOFT locked → exact-4; chop → lock.
+        # MAIN: day |net| → exact-4/3/2; RETURN_CHOP → skip.
         need = self.against_min_streak
         stick = None
         lock_skip = None

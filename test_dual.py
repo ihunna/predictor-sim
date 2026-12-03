@@ -1921,20 +1921,20 @@ def test_stick_regime_classify_and_latch(tmp):
     assert action == "skip" and "stick_locked" in reason, (action, reason)
     assert state.stick_tag == "RETURN_CHOP"
 
-    # OTHER + locked → need exact-4 (streak 3 is not enough; streak 4 takes).
+    # Day |net| ≤4% → need exact-4 (streak 3 is not enough; streak 4 takes).
     win2 = START
     mild = []
     px = open_px
     for i in range(20):
         ptb = px
-        px = open_px * (1 + 0.00025 * (i + 1))  # ~0.5% drift → OTHER
+        px = open_px * (1 + 0.00025 * (i + 1))  # ~0.5% drift → |net|≤4 → N=4
         mild.append({"ts": day0 + i * 300, "ptb": ptb, "fp": px})
     mild_reg = StickRegime()
     for b in mild:
         mild_reg.record(b["ts"], b["ptb"], b["fp"])
     mm = mild_reg.refresh(now_ts=mild[-1]["ts"])
     assert mm.tag in ("OTHER", "SOFT_STICK"), mm.tag
-    assert not mild_reg.unlocked
+    assert mm.net <= 4.0 + 1e-9
 
     sim2 = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi",
                        against_min_streak=2)
@@ -1957,6 +1957,64 @@ def test_stick_regime_classify_and_latch(tmp):
     action3, reason3 = sim2.regime_decision(win2, None, -0.05)
     assert action3 == "against" and "need_4" in reason3, (action3, reason3)
     assert state3.against_need_streak == 4 and state3.bet_side == "Up"
+
+    # Day |net| in (4, 15] → exact-3; >15% → exact-2.
+    from strategies.against import need_streak_from_day_net
+    assert need_streak_from_day_net(0.0) == 4
+    assert need_streak_from_day_net(4.0) == 4
+    assert need_streak_from_day_net(4.01) == 3
+    assert need_streak_from_day_net(15.0) == 3
+    assert need_streak_from_day_net(15.01) == 2
+    assert need_streak_from_day_net(None) == 4
+
+    def _seed_day(reg, base_ts, end_pct, n_bars=24):
+        px = open_px
+        bars = []
+        for i in range(n_bars):
+            ptb = px
+            px = open_px * (1 + end_pct * (i + 1) / n_bars)
+            bars.append({"ts": base_ts + i * 300, "ptb": ptb, "fp": px})
+            reg.record(bars[-1]["ts"], bars[-1]["ptb"], bars[-1]["fp"])
+        return reg.refresh(now_ts=bars[-1]["ts"]), bars[-1]["ts"] + 300
+
+    mid_reg = StickRegime()
+    mmid, win3 = _seed_day(mid_reg, day0 + 200_000, -0.06)  # ~6% → N=3
+    assert 4.0 < mmid.net <= 15.0, mmid.net
+    # If classifier tags chop, force a smoother dump — chop would skip.
+    if mmid.tag == "RETURN_CHOP":
+        mid_reg = StickRegime()
+        mmid, win3 = _seed_day(mid_reg, day0 + 200_000, -0.07, n_bars=36)
+        assert mmid.tag != "RETURN_CHOP", mmid.tag
+        assert 4.0 < mmid.net <= 15.0, mmid.net
+    sim3 = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi",
+                       against_min_streak=2)
+    sim3.stick_regime = mid_reg
+    sim3.history = {win3 - 300: ["Down", False], win3 - 600: ["Down", False],
+                    win3 - 900: ["Down", True], win3 - 1200: ["Up", True]}
+    state_m = sim3.start_window(win3, win3 + 300, "s", "1", now=win3, decision_pending=True)
+    sim3.moves = {win3 - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
+    action_m, reason_m = sim3.regime_decision(win3, None, -0.05)
+    assert action_m == "against" and "need_3" in reason_m, (action_m, reason_m, mmid.net, mmid.tag)
+    assert state_m.against_need_streak == 3
+
+    hard_reg = StickRegime()
+    mh, win4 = _seed_day(hard_reg, day0 + 400_000, -0.16)  # ~16% → N=2
+    assert mh.net > 15.0, mh.net
+    if mh.tag == "RETURN_CHOP":
+        hard_reg = StickRegime()
+        mh, win4 = _seed_day(hard_reg, day0 + 400_000, -0.17, n_bars=36)
+        assert mh.tag != "RETURN_CHOP", mh.tag
+        assert mh.net > 15.0, mh.net
+    sim4 = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi",
+                       against_min_streak=2)
+    sim4.stick_regime = hard_reg
+    sim4.history = {win4 - 300: ["Down", False], win4 - 600: ["Down", True],
+                    win4 - 900: ["Up", True]}
+    state_h = sim4.start_window(win4, win4 + 300, "s", "1", now=win4, decision_pending=True)
+    sim4.moves = {win4 - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
+    action_h, reason_h = sim4.regime_decision(win4, None, -0.05)
+    assert action_h == "against" and "need_2" in reason_h, (action_h, reason_h, mh.net, mh.tag)
+    assert state_h.against_need_streak == 2
 
 
 def test_dual_occurrence_rate():

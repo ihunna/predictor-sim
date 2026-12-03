@@ -860,8 +860,8 @@ class Dashboard:
             else:
                 need = getattr(state, "against_need_streak", 0) if state is not None else 0
                 need_bit = (f"need exact-{need}" if need else "chop skip")
-                skip = (f"against[{filt}]: HARD exact-{sim.against_min_streak} / "
-                        f"OTHER exact-4 ({need_bit}) + structure + RSI agree"
+                skip = (f"against[{filt}]: day |net|≤4%→N4 / ≤15%→N3 / >15%→N2 "
+                        f"({need_bit}) + structure + RSI agree"
                         f" (up>{sim.rsi_agree_up:g}/down<{sim.rsi_agree_down:g}){vs_avg} → other side · {tp}")
             skip += _struct_rsi_now()
             if state is not None and state.action:

@@ -510,7 +510,7 @@ class WindowState:
     stick_tag: str = ""
     stick_summary: str = ""
     stick_unlocked: bool = False
-    # MAIN adaptive exact-N: 2 while HARD-unlocked, 4 in OTHER/SOFT, 0 if chop-locked.
+    # MAIN adaptive exact-N from day |net|: ≤4%→4, ≤15%→3, >15%→2; 0 if chop-locked.
     against_need_streak: int = 0
     # Dual-related UI: rolling both-sides-cheap count / intensity.
     dual_count: int = 0

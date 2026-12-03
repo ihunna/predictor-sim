@@ -2,6 +2,11 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-03 — TWEAK: Against MAIN exact-N from day |net| (4 / 3 / 2)
+
+MAIN (`struct_rsi`) streak need is day |net%|: **≤4% → exact-4**, **≤15% → exact-3**,
+**>15% → exact-2**. RETURN_CHOP still skips. Replaces HARD-unlock→2 / OTHER→4 latch for N.
+
 ## 2026-12-03 — TWEAK: Dual strength = tip-weighted over last 12 settled
 
 Lookback = last **12 settled** windows (**excludes current**). Strength weights

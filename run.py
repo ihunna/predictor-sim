@@ -527,16 +527,16 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             state.stick_tag = stick.tag
             state.stick_summary = stick.summary()
             state.stick_unlocked = stick.unlocked
-            # MAIN UI: show which exact-N is armed right now.
+            # MAIN UI: day |net| → exact-4/3/2; chop → 0.
             if getattr(sim, "strategy", "") == "against" and getattr(sim, "against_filter", "") == "struct_rsi":
                 from stick_regime import MIN_BARS
-                from strategies.against import AGAINST_OTHER_STREAK
-                if stick.bars < MIN_BARS or stick.unlocked:
+                from strategies.against import need_streak_from_day_net
+                if stick.bars < MIN_BARS:
                     state.against_need_streak = sim.against_min_streak
                 elif stick.tag == "RETURN_CHOP":
                     state.against_need_streak = 0
                 else:
-                    state.against_need_streak = AGAINST_OTHER_STREAK
+                    state.against_need_streak = need_streak_from_day_net(float(stick.net))
         if "dual" in getattr(sim, "strategy", "") or getattr(sim, "strategy", "") == "regime":
             # Strength = last 12 settled only (exclude current). Do not pass live_dual.
             dual = sim.refresh_dual_occurrence(now_ts=int(state.window_start))
