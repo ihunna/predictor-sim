@@ -739,8 +739,8 @@ def parse_args():
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
                         help="Preopen: one-sided ladder from fill (default on; no cover).")
     parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
-                        help="Preopen: seconds after fill before each open-leg ladder rung "
-                             "(default 10; first rung immediate on one-side fill).")
+                        help="Preopen: seconds after one-side fill before each open-leg ladder "
+                             "rung (default 10; no rung on the fill tick).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 

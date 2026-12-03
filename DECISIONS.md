@@ -14,10 +14,10 @@ HIGH≥4. Default `--dual-run-need` **2**.
 `dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip-weighted strength
 &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
-## 2026-12-03 — TWEAK: ladder first rung immediate on one-side fill again
+## 2026-12-03 — TWEAK: ladder no immediate first rung on one-side fill
 
-Reverted the “wait one step” delay. One-sided ladder jumps to first rung on the
-fill tick, then every `--ladder-step` (default **10s**): 45→50→55→60. No cover.
+One-sided ladder waits one full `--ladder-step` (default **10s**) after fill
+before 45, then every step: 45→50→55→60. No rung on the fill tick. No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
@@ -33,7 +33,7 @@ ladder from fill. Missed second leg → hold to settle.
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
 2. One-sided → ladder open leg **45→50→55→60** every `--ladder-step`
-   (default **10s**; first rung immediate on fill) until fill or window end.
+   (default **10s**; first rung after one full step) until fill or window end.
 3. **No** cover.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
