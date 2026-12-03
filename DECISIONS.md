@@ -14,11 +14,15 @@ CLI: `--dual-run-windows` (default 12), `--dual-run-need`, optional `--dual-run-
 `dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when consecutive-dual
 strength &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
+## 2026-12-03 — TWEAK: ladder waits one step before first rung
+
+One-sided ladder no longer jumps on the fill tick. First rung after one full
+`--ladder-step` (default **10s**), then every step: 45→50→55→60. No cover.
+
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 
-One-sided ladder starts **immediately** on first fill (incl. preopen): first rung
-right away, then every `--ladder-step` (default **10s**) 45→50→55→60. No
-`--ladder-start-pct` delay. No cover.
+One-sided ladder from fill every `--ladder-step` (default **10s**) 45→50→55→60.
+(Superseded 2026-12-03: first rung is no longer immediate.) No cover.
 
 ## 2026-12-01 — REMOVED: preopen cover
 
@@ -28,8 +32,8 @@ ladder from fill. Missed second leg → hold to settle.
 ## 2026-12-01 — IMPLEMENTED: preopen @40 + ladder from fill (no cover)
 
 1. Rest both @`--limit` (default **40¢**) on the next market; **no** early 1−P.
-2. One-sided → ladder open leg **45→50→55→60** immediately, then every
-   `--ladder-step` (default **10s**) until fill or window end.
+2. One-sided → ladder open leg **45→50→55→60** every `--ladder-step`
+   (default **10s**; first rung after one full step) until fill or window end.
 3. **No** cover.
 
 Toggle: `--preopen-defend` / `--no-preopen-defend`.
