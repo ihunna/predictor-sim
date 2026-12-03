@@ -897,11 +897,10 @@ class Dashboard:
                 if getattr(sim, "dual_run_need", 0) > 0 else ""
             )
             if getattr(sim, "defend", True):
-                step_s = float(getattr(sim, "ladder_step_seconds", 10) or 10)
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
-                    f"ladder first @{step_s / 2:.0f}s then every {step_s:.0f}s →"
-                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover{run_gate}"
+                    f"ladder every {getattr(sim, 'ladder_step_seconds', 10):.0f}s after fill →"
+                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ (first rung immediate) · no cover{run_gate}"
                 )
             else:
                 skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off{run_gate}")
