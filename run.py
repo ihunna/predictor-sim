@@ -538,12 +538,8 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
                 else:
                     state.against_need_streak = AGAINST_OTHER_STREAK
         if "dual" in getattr(sim, "strategy", "") or getattr(sim, "strategy", "") == "regime":
-            live_dual = None
-            detect = getattr(sim, "dual_detect_cents", sim.limit_cents)
-            if 0 < state.lowest_up <= 1.0 and 0 < state.lowest_down <= 1.0:
-                live_dual = (state.lowest_up * 100 <= detect + 1e-9
-                             and state.lowest_down * 100 <= detect + 1e-9)
-            dual = sim.refresh_dual_occurrence(now_ts=int(now), live_dual=live_dual)
+            # Strength = last 12 settled only (exclude current). Do not pass live_dual.
+            dual = sim.refresh_dual_occurrence(now_ts=int(state.window_start))
             state.dual_count = dual.count
             state.dual_known = dual.known
             state.dual_rate = dual.rate
@@ -724,11 +720,11 @@ def parse_args():
                         help="Dual and scalp: only trade when PriceStructure equals this "
                              "(default empty = any / ungated to gather data; set mixed|up|down to gate).")
     parser.add_argument("--dual-run-need", type=int, default=None, metavar="N",
-                        help="Dual strategies: require tip dual streak ≥ N "
-                             f"(consecutive duals at newest end of last M; default {DEFAULT_RUN_NEED}; "
+                        help="Dual strategies: require tip-weighted dual strength ≥ N over last M "
+                             f"settled windows (duals near tip count more; default {DEFAULT_RUN_NEED}; "
                              "0 = off).")
     parser.add_argument("--dual-run-windows", type=int, default=None, metavar="M",
-                        help="Dual lookback windows for tip-strength (default 12).")
+                        help="Settled lookback for dual strength (default 12; excludes current).")
     parser.add_argument("--dual-run-hours", type=float, default=None, metavar="T",
                         help="Optional: set lookback from hours T → M=round(T×60/duration) "
                              "instead of --dual-run-windows.")

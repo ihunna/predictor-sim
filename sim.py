@@ -518,7 +518,7 @@ class WindowState:
     dual_rate: float = 0.0
     dual_run: int = 0
     dual_max_run: int = 0  # longest single dual sequence
-    dual_strength: int = 0  # tip consecutive dual streak (newest end)
+    dual_strength: int = 0  # tip-weighted over last settled lookback (excl. current)
     dual_seqs: str = ""  # e.g. "2+2+1" (display)
     dual_label: str = ""
     dual_summary: str = ""
@@ -735,7 +735,7 @@ class BaseSim:
         return self.dual_occurrence.refresh(now_ts=now_ts, live_dual=live_dual)
 
     def dual_rate_skip_reason(self, now_ts=None):
-        """Skip unless tip dual streak ≥ need (settled only)."""
+        """Skip unless tip-weighted strength ≥ need (last settled lookback, no current)."""
         if self.dual_run_need <= 0:
             return None
         stats = self.refresh_dual_occurrence(now_ts=now_ts, live_dual=None)

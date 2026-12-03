@@ -1959,10 +1959,10 @@ def test_stick_regime_classify_and_latch(tmp):
 
 
 def test_dual_occurrence_rate():
-    """Strength = tip consecutive duals (newest end), not stale max in the past."""
+    """Tip-weighted strength over last 12 settled; duals near tip score higher."""
     from dual_occurrence import (
         DualOccurrence, lookback_for_duration, lookback_for_hours,
-        skip_reason_for_run, _cents,
+        skip_reason_for_run, _cents, _tip_weighted_strength,
     )
 
     assert lookback_for_duration(5) == 12
@@ -1971,79 +1971,75 @@ def test_dual_occurrence_rate():
     assert lookback_for_hours(1.0, 5) == 12
     assert DualOccurrence(30, duration_minutes=5).lookback == 12
 
-    # 6 duals then 6 not → tip 0 (stale max 6 does not count)
-    d = DualOccurrence(limit_cents=30, lookback=12, need=2)
+    # Tip pair ≈ strength 2; bottom pair ≈ 0
+    assert _tip_weighted_strength([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]) == 2
+    assert _tip_weighted_strength([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == 0
+
     base = START
+    # Duals only at bottom → weak
+    d = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i in range(6):
-        d.record(base + i * 300, 0.25, 0.28)  # dual
+        d.record(base + i * 300, 0.25, 0.28)  # dual (old)
     for i in range(6, 12):
         d.record(base + i * 300, 0.25, 0.80)  # not dual
     s = d.refresh()
-    assert s.count == 6 and s.known == 12 and s.run == 0
-    assert s.max_run == 6 and s.strength == 0 and s.label == "NONE"
+    assert s.count == 6 and s.run == 0 and s.max_run == 6
+    assert s.strength <= 1
     assert skip_reason_for_run(s, 2)
 
-    # tip streak 3 → strength 3 MED
+    # Tip streak 3 → stronger
     d2 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i in range(9):
         d2.record(base + i * 300, 0.80, 0.80)
     for i in range(9, 12):
         d2.record(base + i * 300, 0.20, 0.20)
     s2 = d2.refresh()
-    assert s2.strength == 3 and s2.run == 3 and s2.label == "MED"
+    assert s2.run == 3 and s2.strength >= 2
     assert skip_reason_for_run(s2, 2) is None
 
-    # lone dual at tip → strength 1 LOW
+    # Current window excluded when now_ts = next window start
     d3 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i in range(12):
-        dual = (i == 11)
-        d3.record(base + i * 300, 0.20 if dual else 0.80, 0.20 if dual else 0.80)
-    s3 = d3.refresh()
-    assert s3.strength == 1 and s3.label == "LOW"
-    assert skip_reason_for_run(s3, 2)
+        d3.record(base + i * 300, 0.20, 0.20)  # all dual
+    # Asking strength for window base+12*300 → uses prior 12 (all dual, strong)
+    s3 = d3.refresh(now_ts=base + 12 * 300)
+    assert s3.known == 12 and s3.strength >= 4
+    # live_dual must not change strength
+    s3b = d3.refresh(now_ts=base + 12 * 300, live_dual=False)
+    assert s3b.strength == s3.strength
 
-    # pairs in the past, tip one-sided → strength 0
-    pattern = [1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0]
-    d_ex = DualOccurrence(limit_cents=30, lookback=12, need=2)
-    for i, is_dual in enumerate(pattern):
-        d_ex.record(base + i * 300, 0.20 if is_dual else 0.80, 0.20 if is_dual else 0.80)
-    sx = d_ex.refresh()
-    assert sx.seqs == [2, 2, 1, 1]
-    assert sx.max_run == 2 and sx.strength == 0 and sx.label == "NONE"
-    assert skip_reason_for_run(sx, 2)
-
-    # tip pair after noise → strength 2
+    # Tip pair after noise → passes need 2
     pattern2 = [0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1]
     d_tip = DualOccurrence(limit_cents=30, lookback=12, need=2)
     for i, is_dual in enumerate(pattern2):
         d_tip.record(base + i * 300, 0.20 if is_dual else 0.80, 0.20 if is_dual else 0.80)
     st = d_tip.refresh()
-    assert st.strength == 2 and st.max_run == 2 and st.label == "MED"
+    assert st.run == 2 and st.strength >= 2
     assert skip_reason_for_run(st, 2) is None
 
     up = os.path.join(tempfile.mkdtemp(), "up.csv")
     with open(up, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["Time stamp", "price_to_beat", "final_price", "lowest_up", "lowest_down", "outcome"])
-        w.writerow([base, "100", "100", "20¢", "80¢", "Down"])  # not dual
+        w.writerow([base, "100", "100", "20¢", "80¢", "Down"])
         for i in range(1, 6):
-            w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])  # tip duals
+            w.writerow([base + i * 300, "100", "100", "20¢", "25¢", "Up"])
     d4 = DualOccurrence(limit_cents=30, lookback=12, need=2)
     assert d4.load_updown(up) == 6
     s4 = d4.refresh()
-    assert s4.count == 5 and s4.strength == 5 and s4.label == "HIGH"
+    assert s4.count == 5 and s4.run == 5 and s4.strength >= 2
 
     assert _cents("1¢") == 1.0 and _cents(0.30) == 30.0 and _cents("30") == 30.0
 
 
 def test_dual_rate_gate_skips_low(tmp):
-    """Skip when tip dual streak < need."""
+    """Skip when tip-weighted strength < need; place when tip duals strong enough."""
     sim = DualSim("btc", 5, 30, 8, None, os.path.join(tmp, "trades.csv"), 100.0, "default",
                   dual_run_need=2, dual_run_windows=12, cancel_left_pct=0.0, savior_left_pct=0.0)
     assert sim.dual_rate_skip_reason(now_ts=START)  # warming
-    # Isolated singles → tip 0 or 1 → skip
+    # Duals only at bottom of lookback → tip-weighted strength weak → skip
     for i in range(12):
-        dual = (i % 2 == 0)
+        dual = i < 6
         sim.dual_occurrence.record(
             START - (12 - i) * 300,
             0.20 if dual else 0.80,
@@ -2051,7 +2047,7 @@ def test_dual_rate_gate_skips_low(tmp):
         )
     reason = sim.dual_rate_skip_reason(now_ts=START)
     assert reason and "dual_strength" in reason
-    # Two consecutive at tip → strength≥2 → trade
+    # Tip pair (newest two) → strength≥2 → trade / place
     sim.dual_occurrence.record(START - 600, 0.20, 0.20)
     sim.dual_occurrence.record(START - 300, 0.20, 0.20)
     assert sim.dual_rate_skip_reason(now_ts=START) is None

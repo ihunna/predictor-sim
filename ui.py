@@ -551,14 +551,16 @@ class Dashboard:
                         else "bold red" if label == "LOW"
                         else "bold dim"
                     )
-                    # Strength = tip consecutive dual streak (newest end of last M).
+                    # Tip-weighted over last M settled (excl. current).
                     dual_line.append(
                         f"strength {strength}/{lookback}  ",
                         style="bold",
                     )
                     dual_line.append(label or "—", style=label_style)
-                    if state.dual_run > 0:
-                        dual_line.append(f"  tip {state.dual_run}", style="dim")
+                    dual_line.append(
+                        f"  {state.dual_count} duals  tip {state.dual_run}",
+                        style="dim",
+                    )
                     if need > 0:
                         dual_line.append(f"  need≥{need}", style="dim")
                 else:

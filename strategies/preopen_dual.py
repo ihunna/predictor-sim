@@ -73,7 +73,8 @@ class PreopenDualSim(BaseSim):
             if self.defend and rungs else "; ladder off"
         )
         dual_gate = (
-            f"; dual strength≥{self.dual_run_need}/{self.dual_run_windows}"
+            f"; dual strength≥{self.dual_run_need} (tip-weighted last "
+            f"{self.dual_run_windows} settled)"
             if self.dual_run_need > 0 else ""
         )
         return (
@@ -109,8 +110,9 @@ class PreopenDualSim(BaseSim):
         if not self._probe_placed:
             if up_ask <= 0 or down_ask <= 0:
                 return
-            # Do not rest on next market when Dual intensity is LOW/NONE.
-            if self.dual_rate_skip_reason():
+            # Gate next-window place on tip-weighted strength of last 12 settled
+            # (excludes current): now_ts = next start → keys strictly before next.
+            if self.dual_rate_skip_reason(now_ts=self._probe_start):
                 return
             self._probe_orders = [
                 Order("Up", "main", self.limit, self.contracts, seconds_to_open, fresh=False),

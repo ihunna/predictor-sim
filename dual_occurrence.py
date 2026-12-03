@@ -2,14 +2,18 @@
 
 A window is a **dual** when both sides printed cheap (lowest ask ≤ detect cents).
 
-Take the last ``lookback`` windows (default **12**), oldest → newest.
-**Strength = tip run**: consecutive duals ending at the newest window.
-A dual streak only in the past (then one-sided) does **not** count — tip is 0.
+Lookback = last ``lookback`` **settled** windows only (default **12**), oldest → newest.
+The **current** in-progress window is never included.
 
-``max_run`` is still tracked for display (longest streak anywhere in the 12).
+**Strength** is tip-weighted: each dual at index ``i`` (0=oldest) adds ``(i+1)²``,
+then ``round(sum / n²)``. Duals near the newest end raise strength more than the
+same duals at the bottom. Used to decide whether to trade / place preopen on the
+**next** window.
+
+Also tracks tip run (consecutive duals at newest end) and max streak for display.
 
 Labels: NONE=0, LOW=1, MED=2–3, HIGH≥4.
-Default gate need = 2 (need tip ≥ 2).
+Default gate need = 2.
 """
 from __future__ import annotations
 
@@ -73,13 +77,26 @@ def _max_run(seqs: list[int]) -> int:
 
 
 def _tip_run(flags: list[bool]) -> int:
-    """Consecutive duals at the newest end (strength)."""
+    """Consecutive duals at the newest end."""
     run = 0
     for d in reversed(flags):
         if not d:
             break
         run += 1
     return run
+
+
+def _tip_weighted_strength(flags: list[bool]) -> int:
+    """Tip-heavy dual score over settled lookback (excludes current by construction).
+
+    Oldest dual weight 1² … newest weight n²; strength = round(sum / n²).
+    Examples (n=12): tip pair → ~2; bottom pair → 0; tip-heavy beats bottom-heavy.
+    """
+    n = len(flags)
+    if n <= 0:
+        return 0
+    total = sum((i + 1) ** 2 for i, d in enumerate(flags) if d)
+    return int(round(total / (n * n)))
 
 
 def _label(strength: int, known: int) -> str:
@@ -99,20 +116,20 @@ class DualStats:
     count: int = 0  # duals in lookback
     known: int = 0
     lookback: int = DEFAULT_LOOKBACK
-    rate: float = 0.0  # count/known (secondary)
-    run: int = 0  # tip streak (ending now) = strength
-    max_run: int = 0  # longest streak anywhere in lookback (display)
+    rate: float = 0.0
+    run: int = 0  # tip streak (display)
+    max_run: int = 0  # longest streak anywhere (display)
+    strength_value: int = 0  # tip-weighted strength (gate)
     seqs: list[int] = field(default_factory=list)
     need: int = DEFAULT_RUN_NEED
     label: str = "—"
 
     @property
     def strength(self) -> int:
-        """Tip run: consecutive duals at the newest end of lookback."""
-        return self.run
+        """Tip-weighted dual strength (settled lookback only)."""
+        return self.strength_value
 
     def seqs_text(self) -> str:
-        """e.g. ``2+2+1`` for display only."""
         if not self.seqs:
             return "—"
         return "+".join(str(n) for n in self.seqs)
@@ -121,13 +138,14 @@ class DualStats:
         if self.known <= 0:
             return f"(warming 0/{self.lookback})"
         return (
-            f"strength {self.strength}/{self.lookback}  tip  "
-            f"{self.label}  max {self.max_run}  ({self.count} duals)"
+            f"strength {self.strength}/{self.lookback}  "
+            f"{self.label}  tip {self.run}  max {self.max_run}  "
+            f"({self.count} duals)"
         )
 
 
 def skip_reason_for_run(stats: DualStats, need: int) -> str | None:
-    """Skip unless tip dual streak ≥ ``need`` (0 = gate off)."""
+    """Skip unless tip-weighted strength ≥ ``need`` (0 = gate off)."""
     if need is None or int(need) <= 0:
         return None
     need = int(need)
@@ -138,13 +156,13 @@ def skip_reason_for_run(stats: DualStats, need: int) -> str | None:
     if stats.strength < need:
         return (
             f"dual_strength_{stats.label.lower()}_{stats.strength}_"
-            f"tip_need_{need}_in_{stats.lookback}"
+            f"need_{need}_in_{stats.lookback}"
         )
     return None
 
 
 def skip_reason_for_rate(stats: DualStats, min_rate: float) -> str | None:
-    """Deprecated alias → tip-strength gate."""
+    """Deprecated alias → tip-weighted strength gate."""
     if min_rate is None or float(min_rate) <= 0:
         return None
     need = max(1, int(round(float(min_rate) * stats.lookback))) if stats.lookback else 1
@@ -152,7 +170,7 @@ def skip_reason_for_rate(stats: DualStats, min_rate: float) -> str | None:
 
 
 class DualOccurrence:
-    """Tracks per-window dual flags; strength = tip consecutive dual streak."""
+    """Settled-window dual flags; strength tip-weighted over last lookback (no current)."""
 
     def __init__(self, limit_cents: int = 30, lookback: int = DEFAULT_LOOKBACK,
                  duration_minutes: int | None = None, need: int = DEFAULT_RUN_NEED):
@@ -227,23 +245,28 @@ class DualOccurrence:
         return n
 
     def refresh(self, now_ts: int | None = None, live_dual: bool | None = None) -> DualStats:
-        """Recompute tip strength (+ max streak for display) in last lookback windows."""
+        """Strength from last lookback **settled** windows only (never the current).
+
+        ``live_dual`` is ignored — current window must not affect placement strength.
+        When ``now_ts`` is the current window start, only windows **strictly before**
+        it are used (last 12 − current).
+        """
         keys = sorted(self.flags)
         if now_ts is not None:
-            keys = [k for k in keys if k <= int(now_ts)]
+            # Exclude current window start and anything newer.
+            keys = [k for k in keys if k < int(now_ts)]
         recent = keys[-self.lookback:]
         flags = [self.flags[k] for k in recent]
-        if live_dual is not None:
-            flags = (flags + [bool(live_dual)])[-self.lookback:]
         known = len(flags)
         count = sum(1 for d in flags if d)
         rate = count / known if known else 0.0
         seqs = _sequences(flags)
         tip = _tip_run(flags)
+        strength = _tip_weighted_strength(flags)
         stats = DualStats(
             count=count, known=known, lookback=self.lookback, rate=rate,
-            run=tip, max_run=_max_run(seqs), seqs=seqs, need=self.need,
-            label=_label(tip, known),
+            run=tip, max_run=_max_run(seqs), strength_value=strength,
+            seqs=seqs, need=self.need, label=_label(strength, known),
         )
         self.last = stats
         return stats

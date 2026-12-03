@@ -2,16 +2,16 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
-## 2026-12-03 — TWEAK: Dual strength = tip streak (newest end)
+## 2026-12-03 — TWEAK: Dual strength = tip-weighted over last 12 settled
 
-Strength = consecutive duals at the **newest** end of last **12** (tip), not a
-stale max earlier in the lookback. Past-only duals → tip 0 → NONE. Labels:
-NONE=0, LOW=1, MED=2–3, HIGH≥4. Default `--dual-run-need` **2**. CLI:
-`--dual-run-windows` (default 12), `--dual-run-need`, optional `--dual-run-hours`.
+Lookback = last **12 settled** windows (**excludes current**). Strength weights
+duals toward the tip (newest counts more than bottom). Gates preopen placement
+on the **next** window and whether to trade. Labels: NONE=0, LOW=1, MED=2–3,
+HIGH≥4. Default `--dual-run-need` **2**.
 
 ## 2026-12-02 — IMPLEMENTED: dual strategies skip when Dual strength low
 
-`dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip dual strength
+`dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip-weighted strength
 &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
 ## 2026-12-03 — TWEAK: ladder first rung immediate on one-side fill again
