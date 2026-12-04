@@ -859,9 +859,11 @@ def test_no_fill_and_unknown(tmp):
 
 
 def new_preopen_sim(tmp, limit=40, contracts=8, capital=100.0, **kwargs):
+    kwargs.setdefault("cancel_left_pct", 0.0)  # most unit tests; production default is 67
+    kwargs.setdefault("savior_left_pct", 0.0)
     return PreopenDualSim(
         "btc", 5, limit, contracts, None, os.path.join(tmp, "preopen-trades.csv"),
-        capital, "default", cancel_left_pct=0.0, savior_left_pct=0.0, **kwargs,
+        capital, "default", **kwargs,
     )
 
 
@@ -882,7 +884,7 @@ def test_preopen_dual_both_fill_hold(tmp):
 
 
 def test_preopen_dual_only_one_side_no_early_reprice(tmp):
-    """One side fills @40 → other stays @40 on fill tick (no 1−P; no immediate rung)."""
+    """One side fills @40 → other stays @40 on fill (no 1−P); first rung at half step."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
@@ -895,7 +897,7 @@ def test_preopen_dual_only_one_side_no_early_reprice(tmp):
 
 
 def test_preopen_dual_ladder_steps_open_leg(tmp):
-    """One-sided → first rung after one full step, then every 10s; no cover ever."""
+    """One-sided → first rung at half interval, then every 10s; no cover ever."""
     sim = new_preopen_sim(tmp)
     assert abs(sim.ladder_step_seconds - 10.0) < 1e-9
     assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
@@ -907,26 +909,46 @@ def test_preopen_dual_ladder_steps_open_leg(tmp):
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     assert state.fill_type == "none"
-    # Up fills @40; Down stays @40 on fill tick
+    # Up fills @40; Down stays @40 until half interval
     sim.on_tick(next_start + 30, 0.40, 0.70)
     down = next(o for o in state.orders if o.side == "Down")
     assert state.contracts("Up") == 8 and not down.filled
     assert abs(down.price - 0.40) < 1e-9
-    # +10s → 45; +20s → 50; +30s → 55; +40s → 60
-    sim.on_tick(next_start + 40, 0.80, 0.70)
+    # +5s → 45; +15s → 50; +25s → 55; +35s → 60
+    sim.on_tick(next_start + 35, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.45
     assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
-    sim.on_tick(next_start + 50, 0.80, 0.70)
+    sim.on_tick(next_start + 45, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.50
-    sim.on_tick(next_start + 60, 0.80, 0.70)
+    sim.on_tick(next_start + 55, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.55
-    sim.on_tick(next_start + 70, 0.80, 0.70)
+    sim.on_tick(next_start + 65, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.60
     # late window: still at top, never hedge/cover
     sim.on_tick(next_start + 250, 0.80, 0.70)
     assert not any(o.kind == "hedge" for o in state.orders)
     down = next(o for o in state.orders if o.side == "Down")
     assert not down.filled and abs(down.price - 0.60) < 1e-9
+
+
+def test_preopen_dual_cancel_no_fill(tmp):
+    """Neither side filled by cancel_left → cancel both (default 67% left)."""
+    sim = new_preopen_sim(tmp, cancel_left_pct=67.0)
+    # 5m × 67% = 201s left
+    assert abs(sim.cancel_left_seconds() - 201.0) < 1e-9
+    next_start, next_end = END, END + 300
+    sim.begin_next_probe(next_start, next_end)
+    sim.on_next_tick(0.55, 0.55, seconds_to_open=200)
+    state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
+                             now=next_start, decision_pending=False)
+    assert state.fill_type == "none"
+    # Still above cancel threshold (remaining 250 > 201)
+    sim.on_tick(next_start + 50, 0.80, 0.80)
+    assert state.cancelled_time_left is None and state.fill_type == "none"
+    # remaining=200 ≤ 201 → cancel
+    sim.on_tick(next_start + 100, 0.80, 0.80)
+    assert state.cancelled_time_left is not None
+    assert any("cancelled_no_fill" in n for n in state.notes)
 
 
 def test_preopen_dual_no_cover_late(tmp):
@@ -2310,6 +2332,7 @@ def main():
             test_preopen_dual_both_fill_hold,
             test_preopen_dual_only_one_side_no_early_reprice,
             test_preopen_dual_ladder_steps_open_leg,
+            test_preopen_dual_cancel_no_fill,
             test_preopen_dual_no_cover_late,
             test_preopen_dual_rest_fills_after_open,
             test_preopen_dual_handoff_and_next_probe,

@@ -19,10 +19,11 @@ HIGH≥4. Default `--dual-run-need` **2**.
 `dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip-weighted strength
 &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
-## 2026-12-03 — TWEAK: ladder no immediate first rung on one-side fill
+## 2026-12-04 — TWEAK: preopen ladder half-interval first + no-fill cancel
 
-One-sided ladder waits one full `--ladder-step` (default **10s**) after fill
-before 45, then every step: 45→50→55→60. No rung on the fill tick. No cover.
+Preopen: first ladder rung at **half** `--ladder-step` (default **5s** when step=10),
+then every full step: 45→50→55→60. Cancel both if neither filled by
+`--cancel-left-pct` (default **67%** left, same as dual). No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 

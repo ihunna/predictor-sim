@@ -896,14 +896,19 @@ class Dashboard:
                 f" · dual strength≥{sim.dual_run_need}/{sim.dual_run_windows}"
                 if getattr(sim, "dual_run_need", 0) > 0 else ""
             )
+            step_s = float(getattr(sim, "ladder_step_seconds", 10) or 10)
+            cancel_bit = (
+                f" · cancel no-fill @{sim.cancel_left_pct:g}% left"
+                if getattr(sim, "cancel_left_pct", 0) > 0 else " · never cancel"
+            )
             if getattr(sim, "defend", True):
                 skip = (
                     f"rest both @{sim.limit_cents}¢ · no early 1−P · "
-                    f"ladder every {getattr(sim, 'ladder_step_seconds', 10):.0f}s after fill →"
-                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ (no immediate rung) · no cover{run_gate}"
+                    f"ladder first @{step_s / 2:.0f}s then every {step_s:.0f}s →"
+                    f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover{cancel_bit}{run_gate}"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off{run_gate}")
+                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off{cancel_bit}{run_gate}")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"

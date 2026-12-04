@@ -3,14 +3,16 @@
 Correct flow:
 1. During window N, rest both @limit (default 40¢) on market N+1 (ahead — preopen).
 2. UI shows N+1 orders as sub-info (filled / still open).
-3. **No** early 1−P reprice. One-sided → ladder open leg 45→50→55→60 every
-   ``ladder_step_seconds`` (default **10s**; first rung after one full step, not on fill).
-4. **No** late cover / sized buy.
-5. When N+1 becomes current, keep those orders and probe N+2.
+3. **No** early 1−P reprice. One-sided → ladder open leg 45→50→55→60:
+   first rung at **half** ``ladder_step_seconds``, then every full step.
+4. Cancel both if **neither** side filled by ``cancel_left_pct`` (default **67%** left).
+5. **No** late cover / sized buy.
+6. When N+1 becomes current, keep those orders and probe N+2.
 """
 
 import time
 
+from logs import format_time
 from sim import BaseSim, Order
 
 
@@ -22,7 +24,8 @@ class PreopenDualSim(BaseSim):
 
     def __init__(self, *args, defend=True,
                  ladder_step_seconds=10.0, ladder_top_cents=60, **kwargs):
-        kwargs.setdefault("cancel_left_pct", 0.0)
+        # Same no-fill cancel as dual (67% left ≈ first third of the window).
+        kwargs.setdefault("cancel_left_pct", 67.0)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
@@ -67,10 +70,15 @@ class PreopenDualSim(BaseSim):
             if self.maker_rebate_pct > 0 else ""
         )
         rungs = [f"{int(r * 100)}" for r in self.ladder_rungs()]
+        half = self.ladder_step_seconds / 2.0
         ladder = (
-            f"; one-sided: ladder open {'→'.join(rungs)}¢ every "
-            f"{self.ladder_step_seconds:.0f}s after fill (no immediate rung); no cover"
+            f"; one-sided: ladder open {'→'.join(rungs)}¢ at {half:.0f}s then every "
+            f"{self.ladder_step_seconds:.0f}s; no cover"
             if self.defend and rungs else "; ladder off"
+        )
+        cancel = (
+            f"; cancel no-fill @{format_time(self.cancel_left_seconds())} left"
+            if self.cancel_left_pct > 0 else "; never cancel"
         )
         dual_gate = (
             f"; dual strength≥{self.dual_run_need} (tip-weighted last "
@@ -79,7 +87,7 @@ class PreopenDualSim(BaseSim):
         )
         return (
             f"Preopen dual: rest both @{self.limit_cents}¢ x{self.contracts} on next market"
-            f"{rebate}{ladder}{dual_gate}; no early 1−P reprice; keep resting till end "
+            f"{rebate}{ladder}{cancel}{dual_gate}; no early 1−P reprice "
             f"| capital ${self.capital:.2f} ({self.capital_source})"
         )
 
@@ -285,9 +293,9 @@ class PreopenDualSim(BaseSim):
         return self._one_sided_orders(state.orders)
 
     def _maybe_ladder_orders(self, orders, remaining, asks, note_fn=None):
-        """Step the open main up the ladder while one-sided (every step_seconds after fill).
+        """Step the open main up the ladder while one-sided.
 
-        No rung on the fill tick — first rung after one full interval, then every interval.
+        First rung at half interval after fill, then every full ``ladder_step_seconds``.
         """
         if not self.defend or remaining <= 0:
             return None
@@ -301,13 +309,14 @@ class PreopenDualSim(BaseSim):
         if held.fill_time_left is None:
             return None
         interval = self.ladder_step_interval()
+        half = interval / 2.0
         # Elapsed since fill: works for preopen (sto stamps) and after handoff
         # (fill_left rewritten to duration+sto, remaining counts down the window).
         elapsed = max(0.0, float(held.fill_time_left) - float(remaining))
-        # step 0 after 1×interval, step 1 after 2×interval, …
-        step = int(elapsed / interval) - 1
-        if step < 0:
-            return None
+        if elapsed + 1e-9 < half:
+            return None  # wait half-interval before first rung
+        # step 0 at half, step 1 at half+interval, …
+        step = int((elapsed - half) / interval)
         step = min(len(rungs) - 1, step)
         target = rungs[step]
         if open_main.price + 1e-9 >= target:

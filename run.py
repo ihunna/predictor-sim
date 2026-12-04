@@ -624,8 +624,9 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 40¢) on the *next* market "
-                             "from current open; no early 1−P; ladder every --ladder-step after fill (no cover) "
-                             "(see --preopen-defend); keep resting till end. "
+                             "from current open; no early 1−P; ladder first rung at half --ladder-step then "
+                             "every --ladder-step (no cover; see --preopen-defend); "
+                             "cancel no-fill via --cancel-left-pct (default 67). "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
                              "for a 99¢ pair. "
@@ -739,8 +740,8 @@ def parse_args():
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
                         help="Preopen: one-sided ladder from fill (default on; no cover).")
     parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
-                        help="Preopen: seconds after one-side fill before each open-leg ladder "
-                             "rung (default 10; no rung on the fill tick).")
+                        help="Preopen: full ladder interval in seconds (default 10; first rung "
+                             "at half this after one-side fill, then every full interval).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 
@@ -810,8 +811,8 @@ def parse_args():
                              "the contracts and log it (default 3; 0 = any price).")
     parser.add_argument("--cancel-left-pct", type=float, default=None,
                         help="Cancel unfilled when this much of the window is left, in percent. "
-                             "Dual default 67 ≈ first third. Scalp default from entry gate "
-                             "(5m/15m/60m → 50%%/50%%/75%% left ≈ entry ≤150s/450s/900s). "
+                             "Dual / preopen_dual default 67 ≈ first third. Scalp default from entry "
+                             "gate (5m/15m/60m → 50%%/50%%/75%% left ≈ entry ≤150s/450s/900s). "
                              "0 = never cancel.")
     parser.add_argument("--savior-left-pct", type=float, default=0.0,
                         help="On one-sided holds, arm savior when this much of the window is left "
@@ -934,11 +935,12 @@ def main():
     if args.quiet_max_pct is None:
         args.quiet_max_pct = 0.0 if strategy == "dual" else round(DUAL_QUIET_MAX_PCT_5M * move_scale, 4)
     if args.cancel_left_pct is None:
-        if strategy in ("preopen_dual", "gap_dual", "farm_dual"):
+        if strategy in ("gap_dual", "farm_dual"):
             args.cancel_left_pct = 0.0
         elif strategy == "scalp":
             args.cancel_left_pct = scalp_cancel_left_pct(duration)
         else:
+            # dual + preopen_dual (+ most others): cancel no-fill at 67% left
             args.cancel_left_pct = 67.0
     if args.enter_after < 0:
         raise SystemExit("--enter-after must be >= 0")
@@ -1125,7 +1127,6 @@ def main():
     elif strategy == "preopen_dual":
         pre_common = dict(common)
         pre_common["stop_loss_seconds"] = 0
-        pre_common["cancel_left_pct"] = 0.0
         pre_common["savior_left_pct"] = 0.0
         sim = PreopenDualSim(
             *sim_args, **pre_common,
