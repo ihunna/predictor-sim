@@ -86,8 +86,8 @@ class AgainstSim(ComboSim):
             gate = (f"against the price structure (non-trending side) with RSI agreeing "
                     f"(up>{self.rsi_agree_up:g} / down<{self.rsi_agree_down:g}); "
                     f"day |net|≤{NET_NEED_SOFT:g}%→exact-4, ≤{NET_NEED_MID:g}%→exact-3, "
-                    f"else exact-2; RETURN_CHOP → skip")
-            skip = "trending-side streak / mixed / unknown / RSI mid or disagree / stick-locked"
+                    f"else exact-2 (incl. RETURN_CHOP)")
+            skip = "trending-side streak / mixed / unknown / RSI mid or disagree"
         streak_bit = (
             f"exact-4/3/2 by day |net| (≤{NET_NEED_SOFT:g}/≤{NET_NEED_MID:g}/>{NET_NEED_MID:g})"
             if self.against_filter == "struct_rsi"
@@ -102,7 +102,7 @@ class AgainstSim(ComboSim):
         )
 
     def _main_need_streak(self, window_start, state, here):
-        """MAIN day-|net| → exact-N (4/3/2). Chop still skips. Returns (need, stick, lock_skip|None)."""
+        """MAIN day-|net| → exact-N (4/3/2), including RETURN_CHOP. Returns (need, stick, None)."""
         stick = self.refresh_stick(now_ts=window_start)
         if here and stick is not None:
             state.stick_tag = stick.tag
@@ -114,10 +114,6 @@ class AgainstSim(ComboSim):
             if here:
                 state.against_need_streak = need
             return need, stick, None
-        if stick.tag == "RETURN_CHOP":
-            if here:
-                state.against_need_streak = 0
-            return None, stick, "stick_locked"
         need = need_streak_from_day_net(float(stick.net))
         if here:
             state.against_need_streak = need
@@ -153,15 +149,11 @@ class AgainstSim(ComboSim):
             return "skip", "streak_unknown"
         n, side = streak
 
-        # MAIN: day |net| → exact-4/3/2; RETURN_CHOP → skip.
+        # MAIN: day |net| → exact-4/3/2 (chop included — no stick lock skip).
         need = self.against_min_streak
         stick = None
-        lock_skip = None
         if self.against_filter == "struct_rsi":
-            need, stick, lock_skip = self._main_need_streak(window_start, state, here)
-            if lock_skip:
-                tag = (stick.tag if stick else "OTHER").lower()
-                return "skip", f"filter_{self.against_filter}_streak_{n}_{side.lower()}_stick_{tag}_{lock_skip}"
+            need, stick, _lock_skip = self._main_need_streak(window_start, state, here)
 
         if side == "Tie" or n < need:
             return "skip", f"streak_{n}_{side.lower()}"

@@ -527,14 +527,12 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             state.stick_tag = stick.tag
             state.stick_summary = stick.summary()
             state.stick_unlocked = stick.unlocked
-            # MAIN UI: day |net| → exact-4/3/2; chop → 0.
+            # MAIN UI: day |net| → exact-4/3/2 (chop included).
             if getattr(sim, "strategy", "") == "against" and getattr(sim, "against_filter", "") == "struct_rsi":
                 from stick_regime import MIN_BARS
                 from strategies.against import need_streak_from_day_net
                 if stick.bars < MIN_BARS:
                     state.against_need_streak = sim.against_min_streak
-                elif stick.tag == "RETURN_CHOP":
-                    state.against_need_streak = 0
                 else:
                     state.against_need_streak = need_streak_from_day_net(float(stick.net))
         if "dual" in getattr(sim, "strategy", "") or getattr(sim, "strategy", "") == "regime":
@@ -811,8 +809,8 @@ def parse_args():
                              "the contracts and log it (default 3; 0 = any price).")
     parser.add_argument("--cancel-left-pct", type=float, default=None,
                         help="Cancel unfilled when this much of the window is left, in percent. "
-                             "Dual / preopen_dual default 67 ≈ first third. Scalp default from entry "
-                             "gate (5m/15m/60m → 50%%/50%%/75%% left ≈ entry ≤150s/450s/900s). "
+                             "Dual / preopen duration-scaled: 5m→67%%, 15m→40%%, 60m→25%% left "
+                             "(~15m left on the hour). Scalp: 5m/15m/60m → 50%%/50%%/75%%. "
                              "0 = never cancel.")
     parser.add_argument("--savior-left-pct", type=float, default=0.0,
                         help="On one-sided holds, arm savior when this much of the window is left "
@@ -939,8 +937,10 @@ def main():
             args.cancel_left_pct = 0.0
         elif strategy == "scalp":
             args.cancel_left_pct = scalp_cancel_left_pct(duration)
+        elif strategy in ("dual", "preopen_dual"):
+            from strategies.dual import dual_cancel_left_pct
+            args.cancel_left_pct = dual_cancel_left_pct(duration)
         else:
-            # dual + preopen_dual (+ most others): cancel no-fill at 67% left
             args.cancel_left_pct = 67.0
     if args.enter_after < 0:
         raise SystemExit("--enter-after must be >= 0")

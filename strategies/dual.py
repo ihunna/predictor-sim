@@ -2,12 +2,26 @@
 
 No quiet-Δ, enter-after, cheap-skew, prev-move, or structure gate by default (gather data;
 ``require_structure`` can re-enable later). Structure/RSI still refreshed for the log/UI.
-Unfilled both-sides cancel at ``cancel_left_pct`` of the window (duration-relative;
-default 67% left ≈ only the first third of the window).
+Unfilled both-sides cancel at ``cancel_left_pct`` of the window (duration-scaled default).
 """
 
 from logs import format_time
 from sim import BaseSim, Order
+
+
+def dual_cancel_left_pct(duration_minutes: int) -> float:
+    """No-fill cancel: %% of window still left. Longer windows cancel later (smaller %%).
+
+    5m → 67% left (~3.3m): fill early or bail.
+    15m → 40% left (~6m).
+    60m → 25% left (~15m) — 67%/~40m left was too early on the hour.
+    """
+    d = max(1, int(duration_minutes))
+    if d >= 60:
+        return 25.0
+    if d >= 15:
+        return 40.0
+    return 67.0
 
 
 class DualSim(BaseSim):
@@ -18,8 +32,10 @@ class DualSim(BaseSim):
 
     def __init__(self, *args, require_structure="", enter_after_seconds=0, quiet_max_pct=0.0,
                  cheap_cents=0, pair_cents=70, strand_exit_seconds=0, allow_balanced=True, **kwargs):
-        # Cancel no-fill is duration-relative via cancel_left_pct (default 67% left ≈ first third).
-        kwargs.setdefault("cancel_left_pct", 67.0)
+        # Duration-scaled default if caller did not pass cancel_left_pct.
+        if "cancel_left_pct" not in kwargs:
+            duration = args[1] if len(args) > 1 else kwargs.get("duration", 5)
+            kwargs["cancel_left_pct"] = dual_cancel_left_pct(duration)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("max_prev_move_pct", 0.0)
         super().__init__(*args, **kwargs)
@@ -37,7 +53,8 @@ class DualSim(BaseSim):
             if self.require_structure else "any structure"
         )
         cancel = (
-            f"cancel no-fill @{format_time(self.cancel_left_seconds())} left"
+            f"cancel no-fill @{format_time(self.cancel_left_seconds())} left "
+            f"({self.cancel_left_pct:g}%)"
             if self.cancel_left_pct > 0 else "never cancel"
         )
         savior = self.savior_summary_text()

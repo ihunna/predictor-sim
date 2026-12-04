@@ -14,6 +14,7 @@ import time
 
 from logs import format_time
 from sim import BaseSim, Order
+from strategies.dual import dual_cancel_left_pct
 
 
 class PreopenDualSim(BaseSim):
@@ -24,8 +25,9 @@ class PreopenDualSim(BaseSim):
 
     def __init__(self, *args, defend=True,
                  ladder_step_seconds=10.0, ladder_top_cents=60, **kwargs):
-        # Same no-fill cancel as dual (67% left ≈ first third of the window).
-        kwargs.setdefault("cancel_left_pct", 67.0)
+        if "cancel_left_pct" not in kwargs:
+            duration = args[1] if len(args) > 1 else 5
+            kwargs["cancel_left_pct"] = dual_cancel_left_pct(duration)
         kwargs.setdefault("stop_loss_seconds", 0)
         kwargs.setdefault("savior_left_pct", 0.0)
         kwargs.setdefault("max_prev_move_pct", 0.0)

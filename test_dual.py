@@ -236,6 +236,10 @@ def test_scalp_timing_defaults(tmp):
     assert SCALP_TARGET_CENTS == {5: 90, 15: 90, 60: 90}
     assert ATR_HOURS == 6
     assert scalp_warmup_seconds(5) == 0
+    from strategies.dual import dual_cancel_left_pct
+    assert abs(dual_cancel_left_pct(5) - 67.0) < 1e-9
+    assert abs(dual_cancel_left_pct(15) - 40.0) < 1e-9
+    assert abs(dual_cancel_left_pct(60) - 25.0) < 1e-9
     assert abs(scalp_cancel_left_pct(5) - 50.0) < 1e-9
     assert abs(scalp_cancel_left_pct(15) - 50.0) < 1e-9
     assert abs(scalp_cancel_left_pct(60) - 75.0) < 1e-9
@@ -1927,21 +1931,30 @@ def test_stick_regime_classify_and_latch(tmp):
     assert m3.tag == "RETURN_CHOP"
     assert not reg.unlocked and not reg.allow_against_main()
 
-    # MAIN against on a RETURN_CHOP day: skip with stick_locked
+    # MAIN on RETURN_CHOP: day |net| schedule still applies (no stick lock skip).
+    # Chop ends near open → |net| small → need exact-4.
     win = chop[-1]["ts"] + 300
-    sim = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi")
+    sim = against_sim(tmp, avg_windows=12, rsi_windows=4, against_filter="struct_rsi",
+                      against_min_streak=2)
     sim.stick_regime = reg
+    assert m3.net <= 4.0 + 1e-9, m3.net
     three_down = {win - 300: ["Down", False], win - 600: ["Down", False], win - 900: ["Down", True],
                   win - 1200: ["Up", True]}
+    four_down = {win - 300: ["Down", False], win - 600: ["Down", False],
+                 win - 900: ["Down", False], win - 1200: ["Down", True],
+                 win - 1500: ["Up", True]}
     sim.history = dict(three_down)
     state = sim.start_window(win, win + 300, "s", "1", now=win, decision_pending=True)
-    # HH/HL up + high RSI so struct_rsi would take — stick gate is what blocks.
-    sim.moves = {}
-    for i in range(1, 13):
-        sim.moves[win - i * 300] = 0.05 if i <= 6 else 0.04
+    sim.moves = {win - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
     action, reason = sim.regime_decision(win, None, -0.05)
-    assert action == "skip" and "stick_locked" in reason, (action, reason)
-    assert state.stick_tag == "RETURN_CHOP"
+    assert action == "skip" and reason.startswith("streak_3_"), (action, reason)
+    assert state.stick_tag == "RETURN_CHOP" and state.against_need_streak == 4
+    sim.history = dict(four_down)
+    state = sim.start_window(win, win + 300, "s", "1", now=win, decision_pending=True)
+    sim.moves = {win - i * 300: (0.05 if i <= 6 else 0.04) for i in range(1, 13)}
+    action, reason = sim.regime_decision(win, None, -0.05)
+    assert action == "against" and "need_4" in reason, (action, reason, m3.net)
+    assert state.against_need_streak == 4
 
     # Day |net| ≤4% → need exact-4 (streak 3 is not enough; streak 4 takes).
     win2 = START

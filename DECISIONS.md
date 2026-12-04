@@ -5,7 +5,12 @@ Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 ## 2026-12-03 — TWEAK: Against MAIN exact-N from day |net| (4 / 3 / 2)
 
 MAIN (`struct_rsi`) streak need is day |net%|: **≤4% → exact-4**, **≤15% → exact-3**,
-**>15% → exact-2**. RETURN_CHOP still skips. Replaces HARD-unlock→2 / OTHER→4 latch for N.
+**>15% → exact-2**, including **RETURN_CHOP** (no stick lock skip).
+
+## 2026-12-04 — TWEAK: dual/preopen cancel_left scales by duration
+
+No-fill cancel defaults: **5m→67%** left, **15m→40%**, **60m→25%** (~15m left).
+Flat 67% left on 60m (~40m left) canceled too early.
 
 ## 2026-12-03 — TWEAK: Dual strength = tip-weighted over last 12 settled
 
@@ -22,8 +27,8 @@ HIGH≥4. Default `--dual-run-need` **2**.
 ## 2026-12-04 — TWEAK: preopen ladder half-interval first + no-fill cancel
 
 Preopen: first ladder rung at **half** `--ladder-step` (default **5s** when step=10),
-then every full step: 45→50→55→60. Cancel both if neither filled by
-`--cancel-left-pct` (default **67%** left, same as dual). No cover.
+then every full step: 45→50→55→60. Cancel both if neither filled by duration-scaled
+`--cancel-left-pct` (same as dual). No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 

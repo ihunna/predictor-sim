@@ -859,9 +859,9 @@ class Dashboard:
                         f"(no RSI gate){vs_avg} → other side · {tp}")
             else:
                 need = getattr(state, "against_need_streak", 0) if state is not None else 0
-                need_bit = (f"need exact-{need}" if need else "chop skip")
+                need_bit = f"need exact-{need}" if need else "warming"
                 skip = (f"against[{filt}]: day |net|≤4%→N4 / ≤15%→N3 / >15%→N2 "
-                        f"({need_bit}) + structure + RSI agree"
+                        f"({need_bit}; chop OK) + structure + RSI agree"
                         f" (up>{sim.rsi_agree_up:g}/down<{sim.rsi_agree_down:g}){vs_avg} → other side · {tp}")
             skip += _struct_rsi_now()
             if state is not None and state.action:
