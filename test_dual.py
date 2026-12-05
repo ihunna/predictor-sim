@@ -888,7 +888,7 @@ def test_preopen_dual_both_fill_hold(tmp):
 
 
 def test_preopen_dual_only_one_side_no_early_reprice(tmp):
-    """One side fills @40 → other stays @40 on fill (no 1−P); first rung at half step."""
+    """One side fills @40 → other stays @40 on fill (no 1−P); first rung after full step."""
     sim = new_preopen_sim(tmp)
     next_start, next_end = END, END + 300
     sim.begin_next_probe(next_start, next_end)
@@ -901,7 +901,7 @@ def test_preopen_dual_only_one_side_no_early_reprice(tmp):
 
 
 def test_preopen_dual_ladder_steps_open_leg(tmp):
-    """One-sided → first rung at half interval, then every 10s; no cover ever."""
+    """One-sided → first rung after one full interval, then every 10s; no cover ever."""
     sim = new_preopen_sim(tmp)
     assert abs(sim.ladder_step_seconds - 10.0) < 1e-9
     assert sim.ladder_rungs() == [0.45, 0.50, 0.55, 0.60]
@@ -913,20 +913,23 @@ def test_preopen_dual_ladder_steps_open_leg(tmp):
     state = sim.start_window(next_start, next_end, f"btc-updown-5m-{next_start}", "2",
                              now=next_start, decision_pending=False)
     assert state.fill_type == "none"
-    # Up fills @40; Down stays @40 until half interval
+    # Up fills @40; Down stays @40 until one full interval
     sim.on_tick(next_start + 30, 0.40, 0.70)
     down = next(o for o in state.orders if o.side == "Down")
     assert state.contracts("Up") == 8 and not down.filled
     assert abs(down.price - 0.40) < 1e-9
-    # +5s → 45; +15s → 50; +25s → 55; +35s → 60
+    # still under one step → no rung
     sim.on_tick(next_start + 35, 0.80, 0.70)
+    assert abs(next(o for o in state.orders if o.side == "Down").price - 0.40) < 1e-9
+    # +10s → 45; +20s → 50; +30s → 55; +40s → 60
+    sim.on_tick(next_start + 40, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.45
     assert "ladder_down_40c_to_45c_" in (state.action_reason or "")
-    sim.on_tick(next_start + 45, 0.80, 0.70)
+    sim.on_tick(next_start + 50, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.50
-    sim.on_tick(next_start + 55, 0.80, 0.70)
+    sim.on_tick(next_start + 60, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.55
-    sim.on_tick(next_start + 65, 0.80, 0.70)
+    sim.on_tick(next_start + 70, 0.80, 0.70)
     assert next(o for o in state.orders if o.side == "Down").price == 0.60
     # late window: still at top, never hedge/cover
     sim.on_tick(next_start + 250, 0.80, 0.70)

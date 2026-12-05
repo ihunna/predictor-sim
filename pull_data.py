@@ -30,6 +30,7 @@ DEFAULT_FILES = [
     "*-predict-against-*-trades.csv",  # bare / struct / rsi (each filter has its own file)
     "*-predict-combo-trades.csv",
     "*-predict-preopen_dual-trades.csv",
+    "*-predict-preopen_dual-live-trades.csv",
     "*-predict-farm_dual-trades.csv",
     "*-predict-gap_dual-trades.csv",
     "*-updown.csv",

@@ -5,9 +5,11 @@ Usage:
     python run.py --coin btc -d 5                # live dashboard (needs a terminal; use tmux/screen on a server)
     python run.py --coin btc -d 5 --plain        # plain lines, for nohup / log files
     python run.py --coin eth -d 15 --limit 30 --contracts 8 --max-prev-move-pct 0.10 --capital-last 112.40
+    python run.py --strategy preopen_dual -d 5 --mode sim   # paper (default)
+    python run.py --strategy preopen_dual -d 5 --mode live  # real post-only orders (needs PREDICT_PRIVATE_KEY)
 
 Requires PREDICT_API_KEY in .env (from https://developers.predict.fun).
-Rate limit: 240 requests/minute. WebSocket is direct.
+``--mode live`` also needs PREDICT_PRIVATE_KEY (EOA). Rate limit: 240 requests/minute. WebSocket is direct.
 """
 import argparse
 import os
@@ -76,11 +78,15 @@ preopen_asks = {}  # window_start -> (up, down) of that market sampled PREOPEN_S
 
 
 
-def prepare_next_window(ws, coin, duration, next_start):
+def prepare_next_window(ws, coin, duration, next_start, sim=None):
     try:
         market_id, _, _ = get_market_metadata_for_slug(get_current_active_slug(coin, duration, at=next_start))
         if market_id:
             ws.prepare_next(market_id)
+            if sim is not None and getattr(sim, "strategy", "") == "preopen_dual":
+                # Attach market id to the probe so --mode live can place on the next book.
+                next_end = int(next_start) + duration * 60
+                sim.begin_next_probe(int(next_start), next_end, market_id=market_id)
     except Exception:
         pass
 
@@ -347,7 +353,19 @@ def settle_window(ui, ws, sim, state, feed_id, duration, updown_file, price_to_b
         res_attempts, res_poll = RESOLUTION_CHECK.get(duration, (4, 15))
         official_start, official_end = ws.wait_for_end_price(state.market_id, price_wait)
 
+        def apply_live_settle(outcome, notes):
+            """Attach exchange rebates + redeem winner before PnL (live mode only)."""
+            notes = list(notes)
+            if getattr(sim, "live_mode", False) and getattr(sim, "executor", None):
+                try:
+                    notes.extend(sim.executor.settle_live(state, outcome) or [])
+                except Exception as e:
+                    notes.append(f"live_settle_failed_{type(e).__name__}")
+                    ui.event(f"[!] live settle {hhmm(state.window_start)}: {e}")
+            return notes
+
         def write_logs(outcome, start_price, end_price, notes, info=None):
+            notes = apply_live_settle(outcome, notes)
             info = info or fetch_market(state.market_id)
             if info:
                 state.volume_usd = info["volume_usd"]
@@ -373,9 +391,12 @@ def settle_window(ui, ws, sim, state, feed_id, duration, updown_file, price_to_b
 
         if official_start and official_end:
             outcome = _compare(official_start, official_end)
+            # Rebates/redeem before UI pnl so modeled fee matches the settle row.
+            pre = apply_live_settle(outcome, ["official_prices"])
             _, pnl = sim.compute_result(state, outcome, state.maker_fee_bps, state.taker_fee_bps)
             ui.window_ended(state, outcome, official_start, official_end, pnl, "official")
-            pnl, capital = write_logs(outcome, official_start, official_end, ["official_prices"])
+            # write_logs applies live settle again — pass notes without re-redeeming twice
+            pnl, capital = write_logs(outcome, official_start, official_end, pre)
             ui.confirmed(state, outcome, outcome, pnl, capital, "Predict.fun")
             verify_resolution(outcome, "the official prices")
             return
@@ -383,9 +404,10 @@ def settle_window(ui, ws, sim, state, feed_id, duration, updown_file, price_to_b
         inferred_start, inferred_end = _inferred_prices(ws, state, price_to_beat)
         inferred_outcome = _compare(inferred_start, inferred_end)
         if inferred_outcome != "UNKNOWN":
+            pre = apply_live_settle(inferred_outcome, ["inferred_prices"])
             _, pnl = sim.compute_result(state, inferred_outcome, state.maker_fee_bps, state.taker_fee_bps)
             ui.window_ended(state, inferred_outcome, inferred_start, inferred_end, pnl, "inferred")
-            pnl, capital = write_logs(inferred_outcome, inferred_start, inferred_end, ["inferred_prices"])
+            pnl, capital = write_logs(inferred_outcome, inferred_start, inferred_end, pre)
             ui.confirmed(state, inferred_outcome, inferred_outcome, pnl, capital, "feed inference")
             verify_resolution(inferred_outcome, "feed inference")
             return
@@ -400,9 +422,10 @@ def settle_window(ui, ws, sim, state, feed_id, duration, updown_file, price_to_b
         start = official_start or inferred_start
         end = official_end or inferred_end
         notes = ["resolution_only"] if outcome != "UNKNOWN" else ["no_official_result"]
+        pre = apply_live_settle(outcome, notes)
         _, pnl = sim.compute_result(state, outcome, state.maker_fee_bps, state.taker_fee_bps)
         ui.window_ended(state, outcome, start, end, pnl, "resolution")
-        pnl, capital = write_logs(outcome, start, end, notes, info)
+        pnl, capital = write_logs(outcome, start, end, pre, info)
         ui.confirmed(state, outcome, outcome, pnl, capital, "Predict.fun")
     except Exception as e:
         ui.event(f"[!] Settling window {state.window_start} failed: {e}")
@@ -453,7 +476,7 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             sim.begin_next_probe(window_end, window_end + duration * 60)
             next_prepared = True
             threading.Thread(
-                target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True
+                target=prepare_next_window, args=(ws, coin, duration, window_end, sim), daemon=True
             ).start()
     else:
         skip_reason = "no_ptb" if price_to_beat <= 0 else None
@@ -486,7 +509,9 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
             sim.begin_next_probe(next_start, next_end)
             next_prepared = True
             last_next_prepare = time.time()
-            threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
+            threading.Thread(
+                target=prepare_next_window, args=(ws, coin, duration, window_end, sim), daemon=True
+            ).start()
 
     while True:
         now = time.time()
@@ -495,7 +520,9 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
         if not next_prepared and remaining <= NEXT_WINDOW_SUBSCRIBE_SECONDS:
             next_prepared = True
             last_next_prepare = now
-            threading.Thread(target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True).start()
+            threading.Thread(
+                target=prepare_next_window, args=(ws, coin, duration, window_end, sim), daemon=True
+            ).start()
 
         if not preopen_sampled and remaining <= PREOPEN_SAMPLE_SECONDS:
             next_id = ws.next_market()
@@ -553,11 +580,11 @@ def run_window(ui, ws, sim, coin, duration, feed_id, updown_file, price_to_beat,
                 # Slug/book often lag at window open — keep retrying so both@limit actually rest.
                 last_next_prepare = now
                 threading.Thread(
-                    target=prepare_next_window, args=(ws, coin, duration, window_end), daemon=True
+                    target=prepare_next_window, args=(ws, coin, duration, window_end, sim), daemon=True
                 ).start()
             if next_id:
                 next_up, next_down = ws.asks(next_id)
-                sim.on_next_tick(next_up, next_down, remaining)
+                sim.on_next_tick(next_up, next_down, remaining, market_id=next_id)
         sim.on_tick(now, up_ask, down_ask, btc or 0.0, ptb or 0.0)
         # Announce cancel as soon as it fires (all strats that use cancel_left_pct).
         if not saw_cancel and state.cancelled_time_left is not None:
@@ -622,8 +649,8 @@ def parse_args():
                              "dual: both @--limit (default 30¢); no structure gate by default "
                              "(no quiet/skew/enter-after). "
                              "preopen_dual: rest both @--limit (default 40¢) on the *next* market "
-                             "from current open; no early 1−P; ladder first rung at half --ladder-step then "
-                             "every --ladder-step (no cover; see --preopen-defend); "
+                             "from current open; no early 1−P; ladder first rung after one full "
+                             "--ladder-step then every --ladder-step (no cover; see --preopen-defend); "
                              "cancel no-fill via --cancel-left-pct (default 67). "
                              "gap_dual: in-window — wait for a proper loser dip (ask ≤--gap-lose), "
                              "rest loser @ ask−--limit (default 1¢) and winner-side @(1−loser_ask) "
@@ -738,8 +765,8 @@ def parse_args():
     parser.add_argument("--preopen-defend", action=argparse.BooleanOptionalAction, default=True,
                         help="Preopen: one-sided ladder from fill (default on; no cover).")
     parser.add_argument("--ladder-step", type=float, default=10.0, metavar="SEC",
-                        help="Preopen: full ladder interval in seconds (default 10; first rung "
-                             "at half this after one-side fill, then every full interval).")
+                        help="Preopen: ladder interval in seconds (default 10; first rung after "
+                             "one full interval from one-side fill, then every full interval).")
     parser.add_argument("--ladder-top", type=int, default=60, metavar="CENTS",
                         help="Preopen: top rung of open-leg ladder (default 60).")
 
@@ -839,6 +866,13 @@ def parse_args():
                         help="Use https://api-testnet.predict.fun (no API key required).")
     parser.add_argument("--plain", action="store_true",
                         help="Plain line output instead of the live dashboard (for nohup / log files).")
+    parser.add_argument("--mode", choices=("sim", "live"), default="sim",
+                        help="sim = paper fills from the live book (default). "
+                             "live = real Predict.fun post-only orders (preopen_dual only).")
+    parser.add_argument("--live", action="store_true",
+                        help="Alias for --mode live.")
+    parser.add_argument("--no-live-approvals", action="store_true",
+                        help="Skip on-chain set_approvals() at live startup (already approved).")
     return parser.parse_args()
 
 
@@ -1068,6 +1102,25 @@ def main():
     if args.savior_left_pct > 0 and args.savior_force_left_pct >= args.savior_left_pct:
         raise SystemExit("--savior-force-left-pct must be below --savior-left-pct (force is later than arm)")
 
+    mode = "live" if args.live else args.mode
+    if mode == "live" and strategy != "preopen_dual":
+        raise SystemExit("--mode live is only supported for --strategy preopen_dual")
+    live_executor = None
+    if mode == "live":
+        from live_exec import LiveExecError, build_live_executor
+        try:
+            live_executor = build_live_executor(
+                testnet=bool(args.api_testnet),
+                set_approvals=not args.no_live_approvals,
+            )
+        except LiveExecError as e:
+            raise SystemExit(f"--mode live failed: {e}") from e
+        except Exception as e:
+            raise SystemExit(f"--mode live failed: {e}") from e
+        print(f"[mode] LIVE · wallet={live_executor.address} · api={api_base_url()}", flush=True)
+    else:
+        print(f"[mode] sim (paper fills)", flush=True)
+
     updown_file = f"{coin}-{duration}-updown.csv"
     dual_trades_file = f"{coin}-{duration}-predict-dual-trades.csv"
     if not 1 <= args.leader_at <= args.leader_max <= 99:
@@ -1080,6 +1133,8 @@ def main():
         raise SystemExit("--watch-from-pct must be below --watch-to-pct, both between 0 and 100")
     if strategy == "against":
         trades_file = against_trades_path(coin, duration, args.against_filter)
+    elif strategy == "preopen_dual" and mode == "live":
+        trades_file = f"{coin}-{duration}-predict-preopen_dual-live-trades.csv"
     elif strategy in ("leader", "fav", "combo", "scalp", "preopen_dual", "gap_dual", "farm_dual"):
         trades_file = f"{coin}-{duration}-predict-{strategy}-trades.csv"
     else:
@@ -1133,6 +1188,7 @@ def main():
             defend=args.preopen_defend,
             ladder_step_seconds=args.ladder_step,
             ladder_top_cents=args.ladder_top,
+            executor=live_executor,
         )
     elif strategy == "gap_dual":
         if not 1 <= args.gap_lose <= 49:
@@ -1189,7 +1245,7 @@ def main():
         sim.load_history(trades_file)
     elif strategy == "scalp" and hasattr(sim, "load_history"):
         sim.load_history(trades_file)
-    print(f"[cfg] Predict.fun {strategy} | coin={coin} | duration={duration}m | Chainlink feed {feed_id}")
+    print(f"[cfg] Predict.fun {strategy} | MODE={mode} | coin={coin} | duration={duration}m | Chainlink feed {feed_id}")
     print(sim.summarize())
     print(f"[files] updown={updown_file} | trades={trades_file}")
 
@@ -1201,6 +1257,8 @@ def main():
 
     print("[ws] Initializing Predict.fun socket...")
     ws = PredictWS(feed_id)
+    if live_executor is not None:
+        ws.set_wallet_events(live_executor.jwt, live_executor.note_wallet_event)
 
     while True:
         try:

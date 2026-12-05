@@ -655,6 +655,8 @@ class Dashboard:
                             if (sim.strategy == "preopen_dual" and o.kind == "main"
                                     and px > sim.limit_cents):
                                 line.append(" (ladder)", style="bold cyan")
+                            if getattr(o, "live", False) and getattr(o, "exchange_order_id", None):
+                                line.append(f"  id={o.exchange_order_id}", style="dim")
                             if cancel_at and state.fill_type == "none":
                                 line.append(f"  (cancel {cancel_clock(cancel_at)})", style="dim")
                             order_lines.append(line)
@@ -773,6 +775,8 @@ class Dashboard:
                             f"{side.get('price_cents', sim.limit_cents)}¢",
                             style="yellow",
                         )
+                        if side.get("exchange_order_id"):
+                            line.append(f"  id={side['exchange_order_id']}", style="dim")
                     else:
                         line.append("waiting for next book", style="dim")
                     parts.append(line)
@@ -892,6 +896,7 @@ class Dashboard:
             if state is not None and state.action:
                 skip += f" · {state.action}"
         elif sim.strategy == "preopen_dual":
+            mode_bit = "LIVE · " if getattr(sim, "live_mode", False) else "sim · "
             run_gate = (
                 f" · dual strength≥{sim.dual_run_need}/{sim.dual_run_windows}"
                 if getattr(sim, "dual_run_need", 0) > 0 else ""
@@ -903,12 +908,12 @@ class Dashboard:
             )
             if getattr(sim, "defend", True):
                 skip = (
-                    f"rest both @{sim.limit_cents}¢ · no early 1−P · "
-                    f"ladder first @{step_s / 2:.0f}s then every {step_s:.0f}s →"
+                    f"{mode_bit}rest both @{sim.limit_cents}¢ · no early 1−P · "
+                    f"ladder first @{step_s:.0f}s then every {step_s:.0f}s →"
                     f"{getattr(sim, 'ladder_top_cents', 60)}¢ · no cover{cancel_bit}{run_gate}"
                 )
             else:
-                skip = (f"rest both @{sim.limit_cents}¢ · no ladder · defend off{cancel_bit}{run_gate}")
+                skip = (f"{mode_bit}rest both @{sim.limit_cents}¢ · no ladder · defend off{cancel_bit}{run_gate}")
             skip += _struct_rsi_now()
             if state is not None and state.action_reason:
                 skip += f" · {state.action_reason}"
@@ -1003,7 +1008,10 @@ class Dashboard:
         elif sim.strategy == "dual":
             prices = f"both @{sim.limit_cents}¢"
         elif sim.strategy == "preopen_dual":
-            prices = f"preopen both @{sim.limit_cents}¢"
+            prices = (
+                f"{'LIVE ' if getattr(sim, 'live_mode', False) else ''}"
+                f"preopen both @{sim.limit_cents}¢"
+            )
         elif sim.strategy == "gap_dual":
             prices = f"gap dual ask−{sim.limit_cents}¢"
         elif sim.strategy == "farm_dual":

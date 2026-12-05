@@ -2,6 +2,33 @@
 
 Pending ideas (not defaults): see [`TO-BE-ADDED.md`](TO-BE-ADDED.md).
 
+## 2026-12-04 — IMPLEMENTED: preopen_dual `--mode live|sim` (real API)
+
+Real Predict.fun post-only LIMIT buys for **`preopen_dual` only**, all durations
+(5/15/60). Default **`--mode sim`** (paper ask-touch fills, unchanged).
+
+- `--mode live` (or `--live`): JWT + EIP-712 via `predict-sdk` / `PREDICT_PRIVATE_KEY`;
+  place both @limit on next market; ladder = cancel+replace; no-fill cancel removes
+  exchange orders; fills from wallet events + REST (not ask-touch).
+- **Partials:** `filled_contracts` / `filled_size` drive PnL and held (not full size).
+- **Rebates (live):** only real `exchange_rebate_usd` from wallet events /
+  `GET /v1/maker-rebates`; if unknown → **0** (never invent 25%). Sim still models 25%.
+- **Redeem:** after resolve, redeem winning side on-chain (idempotent per window).
+- **Place fail:** if one leg rejects, cancel any sibling that placed (no one-sided live).
+- Trades: `{coin}-{d}-predict-preopen_dual-live-trades.csv`
+- Approvals: `set_approvals()` at live startup (`--no-live-approvals` to skip).
+- Other strategies remain sim-only.
+
+```bash
+python run.py --strategy preopen_dual --coin btc -d 5 --mode sim
+python run.py --strategy preopen_dual --coin btc -d 5 --mode live
+python run.py --strategy preopen_dual --coin btc -d 15 --mode live
+python run.py --strategy preopen_dual --coin btc -d 60 --mode live
+```
+
+Smoke: fund EOA (USDT + BNB), run one duration live, confirm post-only under
+`MATCHING_NOT_ENABLED`, fills after `OPEN`, ladder replace, duration-scaled cancel.
+
 ## 2026-12-03 — TWEAK: Against MAIN exact-N from day |net| (4 / 3 / 2)
 
 MAIN (`struct_rsi`) streak need is day |net%|: **≤4% → exact-4**, **≤15% → exact-3**,
@@ -24,11 +51,17 @@ HIGH≥4. Default `--dual-run-need` **2**.
 `dual` / `preopen_dual` / `gap_dual` / `farm_dual` skip when tip-weighted strength
 &lt; need. Detect = `--limit` (dual/preopen) or **30¢** (gap/farm).
 
+## 2026-12-05 — TWEAK: preopen ladder first rung = full interval
+
+Dec 60m ask-path (step **720s**): first rung at **full** step Σ+$7.20 beat half-step
+first (+$0.40) and no-ladder (−$9.60). Preopen now waits **one full** `--ladder-step`
+before 45¢, then every full step (45→50→55→60). No cover.
+
 ## 2026-12-04 — TWEAK: preopen ladder half-interval first + no-fill cancel
 
-Preopen: first ladder rung at **half** `--ladder-step` (default **5s** when step=10),
-then every full step: 45→50→55→60. Cancel both if neither filled by duration-scaled
-`--cancel-left-pct` (same as dual). No cover.
+Superseded 2026-12-05 (first rung now full step). Was: first rung at **half**
+`--ladder-step`, then every full step; cancel no-fill via duration-scaled
+`--cancel-left-pct`. No cover.
 
 ## 2026-12-01 — TWEAK: ladder from fill, every 10s
 

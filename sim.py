@@ -400,19 +400,40 @@ class Order:
     fill_price: float = 0.0
     taker: bool = False
     fresh: bool = True
+    # Real Predict.fun order ids when --mode live (ignored in sim).
+    exchange_order_id: str | None = None
+    order_hash: str | None = None
+    live: bool = False
+    # Shares actually filled (supports live partials). 0 until a fill; sim sets to ``contracts``.
+    filled_contracts: float = 0.0
+    # Exchange maker rebate in USDT when known (live). Live + None → 0 (never model 25%).
+    exchange_rebate_usd: float | None = None
 
     @property
     def filled(self):
-        return self.fill_time_left is not None
+        return self.fill_time_left is not None or self.filled_contracts > 0
+
+    @property
+    def filled_size(self) -> float:
+        """Shares that count for PnL / held (partials use filled_contracts)."""
+        if self.filled_contracts > 0:
+            return float(self.filled_contracts)
+        return float(self.contracts) if self.fill_time_left is not None else 0.0
 
     def check(self, remaining, ask):
-        """Fills at the ask on the first look (taker) or at the order price later (maker)."""
-        if self.filled or ask <= 0:
+        """Fills at the ask on the first look (taker) or at the order price later (maker).
+
+        Live orders skip ask-touch fills — ``LiveExecutor.sync_fills`` is the source of truth.
+        """
+        if self.fill_time_left is not None or ask <= 0:
+            return
+        if self.live:
             return
         if ask <= self.price:
             self.fill_time_left = remaining
             self.fill_price = ask if self.fresh else self.price
             self.taker = self.fresh
+            self.filled_contracts = float(self.contracts)
         self.fresh = False
 
 
@@ -552,10 +573,10 @@ class WindowState:
         return [o for o in self.orders if o.side == side and o.filled]
 
     def contracts(self, side):
-        return sum(o.contracts for o in self.fills(side))
+        return sum(o.filled_size for o in self.fills(side))
 
     def cost(self, side):
-        return sum(o.fill_price * o.contracts for o in self.fills(side))
+        return sum(o.fill_price * o.filled_size for o in self.fills(side))
 
     def held(self, side):
         """Contracts still held: bought minus any sold by the stop-loss or the take-profit."""
@@ -1125,21 +1146,30 @@ class BaseSim:
                 state.stop_checks[seconds] = (loser, excess, bid, filled)
 
     def _fill_fee(self, order, maker_fee_bps, taker_fee_bps):
-        """Taker pays taker_fee_bps; maker pays maker_fee_bps and is credited rebate_pct of the taker fee."""
-        notional = order.fill_price * order.contracts
+        """Taker pays taker_fee_bps; maker pays maker_fee_bps and may get a rebate credit.
+
+        - **Live** makers: only real ``exchange_rebate_usd`` from the API/events; if unknown → **0**
+          (never invent the 25% model).
+        - **Sim** makers: modeled ``maker_rebate_pct`` of the taker fee (paper bookkeeping).
+        """
+        notional = order.fill_price * order.filled_size
         if order.taker:
             return notional * taker_fee_bps / 10000.0
-        fee = notional * maker_fee_bps / 10000.0
+        maker_fee = notional * maker_fee_bps / 10000.0
+        if order.live:
+            rebate = float(order.exchange_rebate_usd or 0.0)
+            return maker_fee - rebate
+        fee = maker_fee
         fee -= notional * taker_fee_bps * self.maker_rebate_pct / 10000.0
         return fee
 
     def _pnl_of(self, filled, outcome, maker_fee_bps, taker_fee_bps, sold_side=None, sold=0, bid=0.0):
-        cost = sum(o.fill_price * o.contracts for o in filled)
+        cost = sum(o.fill_price * o.filled_size for o in filled)
         fee = sum(self._fill_fee(o, maker_fee_bps, taker_fee_bps) for o in filled)
         payout = bid * sold
         fee += bid * sold * taker_fee_bps / 10000.0
         for s in ("Up", "Down"):
-            held = sum(o.contracts for o in filled if o.side == s) - (sold if s == sold_side else 0)
+            held = sum(o.filled_size for o in filled if o.side == s) - (sold if s == sold_side else 0)
             payout += held if outcome == s else 0.5 * held if outcome == "Tie" else 0.0
         return payout - cost - fee
 
@@ -1270,7 +1300,7 @@ class BaseSim:
         for order in state.orders:
             if not order.filled:
                 continue
-            cost += order.fill_price * order.contracts
+            cost += order.fill_price * order.filled_size
             fee += self._fill_fee(order, maker_fee_bps, taker_fee_bps)
         if state.stop_side:
             sale = state.stop_price * state.stop_contracts

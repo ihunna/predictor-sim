@@ -400,6 +400,9 @@ class PredictWS:
         self.disconnected_at = time.time()
         # Optional status sink (UI). Never write to stdout/stderr from WS threads once Live owns the TTY.
         self._on_status = None
+        # Optional live trading: JWT topic + fill callback for predictWalletEvents.
+        self._wallet_jwt = None
+        self._wallet_event_handler = None
         threading.Thread(target=self._run_loop, daemon=True, name="predict-ws").start()
         threading.Thread(target=self._watchdog_loop, daemon=True, name="predict-ws-watchdog").start()
 
@@ -408,6 +411,17 @@ class PredictWS:
     def set_status_handler(self, handler):
         """Route connect/reconnect warnings to ``handler(message)`` (e.g. ``ui.event``). Thread-safe enough for UI."""
         self._on_status = handler
+
+    def set_wallet_events(self, jwt, handler):
+        """Subscribe to ``predictWalletEvents/{jwt}`` and call ``handler(data)`` on each event."""
+        with self.lock:
+            old = self._wallet_jwt
+            self._wallet_jwt = jwt
+            self._wallet_event_handler = handler
+        if old and old != jwt:
+            self._send("unsubscribe", [f"predictWalletEvents/{old}"])
+        if jwt:
+            self._send("subscribe", [f"predictWalletEvents/{jwt}"])
 
     def set_market(self, market_id):
         """Make ``market_id`` the only subscribed book; the next window's book is added later by ``prepare_next``.
@@ -590,6 +604,10 @@ class PredictWS:
             self._send("subscribe", [f"predictOrderbook/{m}"])
         for m in watched:
             self._send("subscribe", [f"predictMarketChanged/{m}"])
+        with self.lock:
+            wallet_jwt = self._wallet_jwt
+        if wallet_jwt:
+            self._send("subscribe", [f"predictWalletEvents/{wallet_jwt}"])
 
     def _on_message(self, ws, message):
         self.last_message = time.time()
@@ -620,6 +638,14 @@ class PredictWS:
                     self.variants.setdefault(market_id, {}).update(
                         {k: v for k, v in variant.items() if k in ("startPrice", "endPrice") and v}
                     )
+        elif topic.startswith("predictWalletEvents/") and isinstance(data, dict):
+            with self.lock:
+                handler = self._wallet_event_handler
+            if handler is not None:
+                try:
+                    handler(data)
+                except Exception:
+                    pass
         elif topic == self.price_topic and isinstance(data, dict):
             try:
                 ts = float(data.get("timestamp") or data.get("publishTime") or 0)
